@@ -859,9 +859,10 @@ work address (typed | "lat, lon" | map click)
   -> house_commute  (one row per house, keyed to the CURRENT work location by work_key)
 ```
 
-`work_key` hashes the destination, the enabled modes, the server URLs and the drive factor. A row whose key does not
-match the current inputs is *stale*: the map and the summary ignore it (numbers for a previous work location would
-mislead), and the tab offers **Recompute**. This is why changing any input needs no migration and no manual cleanup.
+`work_key` hashes the destination, the enabled modes, the server URLs and the drive factor. Changing the work location
+deletes the previous destination's rows, so a General Chat aggregate cannot average two commutes; changing the other
+inputs marks the stored rows stale until the next run, and the tab offers **Recompute**. This is why changing any input
+needs no migration and no manual cleanup.
 
 ### 9.2 Threading
 

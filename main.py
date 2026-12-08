@@ -64,6 +64,16 @@ async def lifespan(app: FastAPI):
     except Exception:
         logger.debug("session memory retention skipped", exc_info=True)
     try:
+        # An existing database can hold commute rows for a work location that is no
+        # longer current. They must go before the first query can average them.
+        from services import commute
+
+        pruned = commute.prune_stale_rows()
+        if pruned:
+            logger.info("commute: removed %s estimate(s) from a previous work location", pruned)
+    except Exception:
+        logger.debug("commute stale-row cleanup skipped", exc_info=True)
+    try:
         from services import preferences
 
         removed = preferences.purge()

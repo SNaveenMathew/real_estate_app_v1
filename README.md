@@ -743,7 +743,7 @@ against a mock OpenTripPlanner in the tests.** Check a few itineraries against y
 - One work location (a second workplace is a natural extension: the table is keyed by house).
 - House to work only, free-flow, no time of day. There are no isochrones: OSRM has no isochrone endpoint.
 - Houses need coordinates; houses without them are skipped and counted.
-- Changing the work location, modes, server URLs or drive factor marks stored estimates stale; the tab offers **Recompute**.
+- Changing the work location deletes its stored estimates; changing the modes, server URLs or drive factor marks them stale until the next run, and the tab offers **Recompute**.
 - If a public server is unreachable or rate-limits you, the job finishes and lists which mode was missing and why
   (for example "Bike: no routes were returned (...)"); retry later or self-host.
 

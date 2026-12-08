@@ -138,13 +138,62 @@ def test_refresh_job_end_to_end_with_staleness(routing, fresh_db):
     assert len(commute.summary()["rows"]) == 5
     again = asyncio.run(commute.refresh_now("missing"))
     assert again["total"] == 0 and "up to date" in again["message"] and len(routing.calls) == 3  # nothing recomputed
-    commute.set_work(Place(WORK[0] + 0.005, WORK[1], "Moved office"))  # new destination: every stored row is stale
-    assert commute.summary()["rows"] == {} and commute.commute_for_house("h1")["fresh"] is False
+    commute.set_work(Place(WORK[0] + 0.005, WORK[1], "Moved office"))  # new destination: old rows are removed
+    assert commute.summary()["rows"] == {} and commute.commute_for_house("h1") is None
     asyncio.run(commute.refresh_now("missing"))
     assert (
         commute.commute_for_house("h1")["fresh"] is True
         and commute.commute_for_house("h1")["work_label"] == "Moved office"
     )
+
+
+def test_changing_work_location_removes_the_previous_destinations_rows(routing, fresh_db):
+    """A second destination must not leave rows that General Chat can average with the first."""
+    conn = fresh_db.get_conn()
+    add_houses(conn, 5)
+    first = Place(WORK[0], WORK[1], "First office")
+    second = Place(WORK[0] + 0.005, WORK[1], "Second office")
+
+    commute.set_work(first)
+    asyncio.run(commute.refresh_now("missing"))
+    first_key = commute.work_key(first, commute.enabled_modes())
+    assert conn.execute("SELECT COUNT(*) FROM house_commute WHERE work_key = ?", [first_key]).fetchone()[0] == 5
+
+    commute.set_work(second)
+    second_key = commute.work_key(second, commute.enabled_modes())
+    assert first_key != second_key
+    assert conn.execute("SELECT COUNT(*) FROM house_commute").fetchone()[0] == 0
+    assert commute.commute_for_house("h1") is None
+
+    asyncio.run(commute.refresh_now("missing"))
+    assert {row[0] for row in conn.execute("SELECT DISTINCT work_key FROM house_commute").fetchall()} == {second_key}
+    assert conn.execute("SELECT COUNT(*) FROM house_commute").fetchone()[0] == 5
+
+    from agents.query_planner import build_query_plan
+    from agents.tools import _compile_sql_from_plan
+
+    plan = build_query_plan("What is the average commute distance for my houses?")
+    assert "house_commute" in plan.required_tables
+    df = fresh_db.query(_compile_sql_from_plan(plan))
+    expected = sum(row["drive_miles"] for row in commute.summary()["rows"].values()) / 5
+    assert df.iloc[0, 0] == pytest.approx(expected, abs=0.05)
+
+
+def test_pruning_removes_rows_left_by_an_older_work_location(routing, fresh_db):
+    """An upgraded database may already hold a second key; startup cleanup must remove it."""
+    conn = fresh_db.get_conn()
+    add_houses(conn, 3)
+    commute.set_work(W)
+    asyncio.run(commute.refresh_now("missing"))
+    current = commute.work_key(W, commute.enabled_modes())
+    conn.execute(
+        "INSERT INTO house_commute (house_id, work_key, work_label, drive_min) "
+        "VALUES ('h1', 'previous-location', 'Old office', 99.0)"
+    )
+    assert conn.execute("SELECT COUNT(*) FROM house_commute").fetchone()[0] == 4
+
+    assert commute.prune_stale_rows() == 1
+    assert conn.execute("SELECT DISTINCT work_key FROM house_commute").fetchall() == [(current,)]
 
 
 def test_new_house_is_the_only_one_computed(routing, fresh_db):

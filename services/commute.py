@@ -419,6 +419,28 @@ def get_work() -> Place | None:
 
 def set_work(place: Place) -> None:
     store.set_setting(WORK_SETTING, place.as_dict())
+    prune_stale_rows()
+
+
+def prune_stale_rows() -> int:
+    """Delete estimates that do not belong to the current work location.
+
+    ``house_commute`` holds one logical destination. Keeping rows for an old
+    destination lets a General Chat aggregate average two different commutes,
+    because the catalog hides ``work_key`` from the model. Run this when the
+    work location changes and at startup, so an existing database is cleaned
+    after an upgrade.
+    """
+    place = get_work()
+    key = work_key(place, enabled_modes()) if place else None
+    conn = store.get_conn()
+    before = int(conn.execute("SELECT COUNT(*) FROM house_commute").fetchone()[0])
+    if key is None:
+        conn.execute("DELETE FROM house_commute")
+    else:
+        conn.execute("DELETE FROM house_commute WHERE work_key IS DISTINCT FROM ?", [key])
+    after = int(conn.execute("SELECT COUNT(*) FROM house_commute").fetchone()[0])
+    return before - after
 
 
 def clear_work() -> None:
@@ -437,6 +459,12 @@ def work_key(place: Place, modes: list[str]) -> str:
         str(_cfg("commute_drive_factor", 1.0)),
     ]
     return hashlib.sha1("|".join(parts).encode()).hexdigest()[:12]
+
+
+def _work_key_changed(key: str) -> bool:
+    """True when the configured destination or routing inputs changed during a job."""
+    place = get_work()
+    return place is None or work_key(place, enabled_modes()) != key
 
 
 # ---------------------------------------------------------------------------
@@ -608,15 +636,26 @@ async def refresh_now(scope: str = "missing", *, _claimed: bool = False) -> dict
             job.state, job.message = "error", "No travel modes are configured (COMMUTE_MODES / OSRM_*_URL)."
             return job.snapshot()
         key = work_key(place, modes)
+        pruned = prune_stale_rows()
         houses = _houses_to_compute(scope, key)
         job.state, job.scope, job.total, job.done, job.failed = "running", scope, len(houses), 0, 0
         job.started_at, job.finished_at, job.message, job.warnings = time.time(), 0.0, "", []
+        if pruned:
+            job.warnings.append(f"Removed {pruned} estimate(s) from a previous work location.")
         clients = build_clients(modes)
         size = max(1, int(_cfg("osrm_table_max", 90)))
         try:
             for i in range(0, len(houses), size):
+                if _work_key_changed(key):
+                    job.state, job.finished_at = "done", time.time()
+                    job.message = "Work location changed; stopped before writing the previous destination's estimates."
+                    return job.snapshot()
                 chunk = houses[i : i + size]
                 rows, warns = await asyncio.to_thread(compute_chunk, chunk, place, modes, clients, key)
+                if _work_key_changed(key):
+                    job.state, job.finished_at = "done", time.time()
+                    job.message = "Work location changed; discarded estimates for the previous destination."
+                    return job.snapshot()
                 _write_rows(rows)
                 job.done += len(chunk)
                 job.failed += sum(1 for r in rows if r["status"] in ("failed", "partial"))
