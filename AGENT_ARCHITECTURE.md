@@ -32,8 +32,8 @@ computed, decides whether it's shown as a table, a chart, or a map.
    - 3.6 [Deterministic fallback compilation](#36-deterministic-fallback-compilation)
    - 3.7 [Execution](#37-execution)
    - 3.8 [Final answer + response validation](#38-final-answer--response-validation)
-   - 3.9 [Guardrails & Security Framework](#39-guardrails--security-framework)
-4. [Complete deterministic-vs-LLM inventory](#44-complete-deterministic-vs-llm-inventory)
+   - 3.9 [Guardrails & Security Framework](#39-guardrails--security-framework-outlines--pydantic)
+4. [Complete deterministic-vs-LLM inventory](#4-complete-deterministic-vs-llm-inventory)
 5. [Why the boundary is where it is](#5-why-the-boundary-is-where-it-is)
 6. [Known boundaries and sharp edges](#6-known-boundaries-and-sharp-edges)
 7. [Extending the agent](#7-extending-the-agent)
@@ -43,6 +43,7 @@ computed, decides whether it's shown as a table, a chart, or a map.
 11. [Answer routing, derived measures, and non-answers](#11-answer-routing-derived-measures-and-non-answers)
 12. [Resilience: verified SQL, scoped queries, and bounded turns](#12-resilience-verified-sql-scoped-queries-and-bounded-turns)
 13. [Caching: prompt, semantic, and shared SQL results](#13-caching-prompt-semantic-and-shared-sql-results)
+14. [Preferences: review-first personalization](#14-preferences-review-first-personalization)
 
 ---
 
@@ -108,6 +109,10 @@ Every chat turn (`run_general_chat` and `run_house_chat`) passes through
 `run_general_chat` drives a bounded loop over `CODE_AGENT_MAX_STEPS = 3`
 "steps," each pairing a `general_chat.code_agent.step_N` span (generate a
 small program) with a `general_chat.code_execution.step_N` span (run it).
+The AST allow-list, positional-argument normalisation, sandboxed execution,
+history/evidence formatting and local-model clients live in
+`agents/code_agent_runtime.py`; General and House Chat supply their own prompts,
+tool tables and limits around that shared runtime.
 
 Two retrieval calls happen once, before the loop starts, and are reused
 across every step within the turn:
@@ -133,7 +138,7 @@ Each step:
    - Only `Assign` and bare-call `Expr` statements are allowed at all.
    - Every call must target a name in `APPROVED_FUNCTIONS` — currently
      `check_data_availability`, `get_database_schema`, `query_database`,
-     `retrieve_data_model_context`, `find_bike_route`,
+     `retrieve_data_model_context`, `find_bike_route`, `find_transit_route`,
      `search_all_house_descriptions`. Nothing else is callable.
    - No `import`, `Attribute` access, `Subscript`, or `Lambda` anywhere.
    - No `if`/`for`/`while`/`try`/`with`, no `def`/`class` — no control flow,
@@ -325,8 +330,9 @@ not a preference:
   `schema.list_table_names()` — an agent-visible table that actually exists.
 
 **Layer 2 — `_validate_sql_against_plan(sql, query_plan)`: does this SQL
-match what was decided.** Four checks, each comparing the generated SQL
-against the `QueryPlan` from §3.2, never against the model's own judgment:
+match what was decided.** Four plan checks plus a declared-only criterion
+gate, each comparing the generated SQL against the `QueryPlan` from §3.2 or
+the curated criterion vocabulary, never against the model's own judgment:
 
 1. **Table set** — the referenced tables must equal `required_tables`
    exactly; neither a missing table nor an extra one is allowed.
@@ -358,6 +364,18 @@ against the `QueryPlan` from §3.2, never against the model's own judgment:
    structural, not a special case for that one column: the scan only ever
    looks at WHERE-clause text now, so it can't be fooled by a JOIN clause
    again for *any* future column.
+5. **Declared-only criterion gate** — `db/criteria.py` curates twelve house
+   criteria in an explicit 5/4/3 split: five `graph` criteria may compile a
+   predicate or ranking (`max_price`, `in_area`, `min_sqft`,
+   `max_commute_drive`, `min_walk_score`); four `data_gated` criteria
+   (bedrooms, bathrooms, age, HOA) stay declared-only while their columns are
+   NULL or the HOA two-column gate is unmet; three `no_column` criteria
+   (school district, property type, lot size) have no usable column. A
+   criterion is query-eligible only when its status is `graph`. The SQL gate
+   rejects a filter or ranking on a declared-only column even when the SQL
+   model added it outside the structured plan. Promotion is a reviewed seed
+   version bump (`promote_criterion`), not a per-query fallback, and data
+   arriving by itself never promotes a criterion.
 
 A validation failure is non-fatal for the turn: it sets `repair_note` (fed
 into the next `generate_sql` call as `REPAIR CONTEXT`, see §3.4) and the
@@ -563,6 +581,8 @@ Total combined guardrail overhead per user turn is $\sim 0.065\ \text{ms}$
 | House vs. General routing | `main.py` (endpoint selection) | Neither — fixed by which UI panel called it |
 | Concept / operation matching | `db/schema_catalog.py::semantic_matches`, `agents/query_planner.py::_select_operation` | Deterministic |
 | Entity resolution | `db/schema_catalog.py::resolve_request_entities` | Deterministic, grounded in live DB values |
+| Preference capture and aggregation | `services/preferences.py`, `db/user_memory.py` | Deterministic over typed plans, tool evidence and UI events; no LLM |
+| Confirmed-preference context and defaults | `services/preferences.py::prompt_context`, `apply_confirmed_defaults` | Deterministic, confirmed-only, precedence-aware |
 | Join-path selection | `db/schema_catalog.py::relationship_path` | Deterministic (Dijkstra over declared graph) |
 | Orchestration program generation | `agents/general_agent.py::_generate_program` | LLM |
 | Orchestration program sandboxing | `services/guardrails.py::CodeAgentGuardrail`, `agents/general_agent.py::_validate_program` | Deterministic (AST allow-list) |
@@ -573,6 +593,7 @@ Total combined guardrail overhead per user turn is $\sim 0.065\ \text{ms}$
 | SQL output cleanup | `agents/tools.py::_clean_sql` | Deterministic |
 | SQL security/shape check | `services/guardrails.py::CodeAgentGuardrail`, `agents/tools.py::validate_sql` | Deterministic (hard allow-list) |
 | SQL plan-conformance check | `agents/tools.py::_validate_sql_against_plan` | Deterministic |
+| Declared-only criterion gate | `db/criteria.py`, `agents/tools.py` | Deterministic (curated 5/4/3 eligibility split) |
 | SQL fallback compilation | `agents/tools.py::_compile_sql_from_plan` | Deterministic |
 | SQL execution | `db/duckdb_store.py::query` | Deterministic (direct DB call) |
 | Zero-rows / error messaging | `agents/tools.py::run_code_query` | Deterministic |
@@ -1412,7 +1433,9 @@ were while tracing was off).
 * **Corpora.** Valid-SQL idioms and the deterministic compiler's output must stay valid; hostile statements must be rejected for
   the right reason.
 * **Whole-agent concurrency.** 24 General turns and 18 House turns at once through the real turn runner, each getting its own answer.
-* Run everything: `python -m pytest tests -q`. A cold full run is a few minutes; with Phoenix installed and not running, set
+* Run everything: `uv run --frozen pytest tests eval/tests -q`. `uv.lock` pins the environment and `uv` creates
+  `.venv`, so a clean checkout needs no hand-built venv; an existing environment can still use
+  `python -m pytest tests eval/tests -q`. A cold full run is a few minutes; with Phoenix installed and not running, set
   `PHOENIX_ENABLED=false` for suites that do not test tracing.
 
 ### 12.12 Known boundaries and sharp edges
@@ -1488,11 +1511,11 @@ repair attempt, so remembering it would memorise the mistake.
 ### 13.4 Invalidation, and what it does not catch
 
 `invalidate(kind)` deletes the rows and moves the epoch forward, which instantly stops every hit
-(the Cache page's **Clear cache** button calls it). Expiry (`CACHE_TTL_S`, 24 h) and the LRU cap
+(`run_eval.py` calls it before a run). Expiry (`CACHE_TTL_S`, 24 h) and the LRU cap
 (`CACHE_MAX_ENTRIES`, enforced every 25 writes alongside expired-row cleanup) bound the store.
 
 The fingerprint compares **counts, not contents**. An in-place update that preserves a table's row
-count is not detected; TTL and Clear are the answer, and every write path in the app that reloads data
+count is not detected; TTL and `invalidate()` are the answer, and every write path in the app that reloads data
 changes a count. This is documented rather than papered over because it is the one assumption the
 whole design rests on.
 
@@ -1525,8 +1548,8 @@ change and no migration (`tests/test_ontology.py` proves this with an approved u
 declared hierarchy is the optional `broader` concept knob, validated for unknown targets and cycles by
 `db/catalog_lint.py`; nothing else is inferred.
 
-`cache.graph()` still serves `/api/cache/graph` (abstractions → cached questions → tables) for clients
-that want the reuse view; the page no longer binds to it.
+The cache inspector endpoints (`/api/cache/*`) went with that page binding. The cache still records
+entry metadata, which `run_eval.py` summarises through `cache.stats()`.
 
 ### 13.6 Tests
 
@@ -1534,6 +1557,129 @@ that want the reuse view; the page no longer binds to it.
 client does not; the same prompt under two roles is two entries; inserting a house invalidates both a
 prompt entry and a SQL result; an empty result is not stored; "how many houses" and "how many houses in
 Pittsburgh" get different signatures and never share an answer; an unplannable question caches nothing;
-the graph links a concept to its question to its table; and the HTTP API serves stats, graph, entries,
-one entry and clear. Every cache test also exercises the real fixtures (`tests/conftest.py`), so the
-fingerprint is computed against an actual DuckDB file.
+and `/cache` still serves the ontology page while `/ontology` is the current URL. Every cache test also
+exercises the real fixtures (`tests/conftest.py`), so the fingerprint is computed against an actual DuckDB
+file.
+
+---
+
+## 14. Preferences: review-first personalization
+
+### 14.1 Why this layer exists
+
+Every successful turn already produces a typed `QueryPlan`: concept keys, required tables, resolved
+entities, structured filters and the operation. That plan is a machine-readable statement of what the
+person looked for, so the preference layer does not need a model to read the question or infer a
+personality. It records the plan (plus a few explicit UI actions) as **evidence**, aggregates the
+evidence deterministically into **suggestions**, and requires an explicit confirmation before anything
+can influence a future turn.
+
+This is deliberately not an automatic user profile. Suggestions are visible for review; a confirmation
+is durable; a rebuild never demotes a decision. The learner is `services/preferences.py`, the durable
+rows are in `db/user_memory.py`, and the HTTP surface is `api/preferences.py`.
+
+### 14.2 What is stored
+
+| Table | Holds |
+|---|---|
+| `users` | The owner key. v1 has one row, but every personal table is keyed by `user_id` so a second user is additive, not a migration. |
+| `user_signals` | Append-only evidence: typed plan facts, tool outcomes, favorites, views, layer use, routes and commute changes. Idempotency keys make replay harmless. |
+| `user_preferences` | Derived, reviewable statements with status, confidence, value and evidence. |
+| `user_favorites` | The per-user shortlist. `houses.is_favorite` remains the UI's fast flag; this table is the attributable copy. |
+| `user_profile_facts` | The few slow, explicit facts that transfer between searches (`work_location`, household facts). Never inferred from prose. |
+
+A turn signal stores no raw question text: it contains semantic keys, tables, filter keys/values, entities,
+row count and the tool names that succeeded. Capture ignores refusals, empty results and failures because
+those are not evidence of interest. The plan's deterministic keyword fallback may inspect the question to
+detect a theme, but no model and no free-text sentiment classifier is involved.
+
+### 14.3 Signals, suggestions and status
+
+Capture covers both chats and the UI:
+
+- a successful General Chat or House Chat turn (typed plan + tool evidence);
+- a house favorite or view;
+- a layer toggled on;
+- a bike or transit route request;
+- a work-location change in the Commute tab.
+
+After enough evidence, `rebuild()` produces five kinds of suggestion:
+
+| Kind | Examples |
+|---|---|
+| `filter:*` | a recurring price ceiling, city, ZIP, bedroom count, commute limit, Walk Score |
+| `theme:*` | walkability, crime & safety, natural hazard risk, market conditions |
+| `layer:*` | commute, market & valuation, Census demographics, transit |
+| `shortlist:*` | a pattern across the homes the person actually hearted (at least two homes) |
+| `bundle:*` | a recurring combination of filters, themes and layers, plus one `bundle:search_profile` |
+
+The default threshold is three occurrences across two sessions (`PREFERENCES_MIN_OCCURRENCES`,
+`PREFERENCES_MIN_SESSIONS`). A preference is `suggested`, `confirmed` or `dismissed`; confidence and the
+underlying evidence are returned with the profile. Evidence expires after
+`PREFERENCES_SIGNAL_RETENTION_DAYS` (365), and a stale pattern stops being suggested after
+`PREFERENCES_FRESH_DAYS` (180); a confirmed decision stays until it is reset or forgotten. Dismissal is a
+cooling-off window (`PREFERENCES_DISMISS_DAYS`, 180), not deletion.
+
+### 14.4 The review surface
+
+The top bar's **Preferences** button opens `static/preferences.js` over `/api/preferences`. Its tabs are
+**Suggested**, **Confirmed**, **Shortlist**, **Profile** and **Dismissed**. Every card shows why it
+was suggested, how many occurrences and sessions it has, and when it was last seen.
+
+- **Confirm** makes a suggestion durable and allows it to appear in agent context.
+- **Not now** dismisses it for the cooling-off window; the evidence remains.
+- **Reset** drops a decision and lets the evidence speak again.
+- **Forget all** deletes learned signals, preferences and profile facts. Saved homes stay on the map and
+the shortlist is re-derived from them, so the panel and the hearts cannot disagree.
+
+Profile facts are explicit rows, not conclusions. The Commute tab's work location is mirrored there;
+the API can add or remove the others. They transfer between searches; filters and themes do not.
+
+### 14.5 Where a confirmed preference can change a turn
+
+There are exactly two seams, both deterministic and confirmed-only:
+
+1. **Prompt context** — `prompt_context()` renders at most eight confirmed labels into both agents'
+system prompts. The block says they are defaults, that the current request wins, and that they must never
+become filters, metrics, SQL clauses, thresholds or numbers the user did not ask for. Suggestions never
+enter a prompt.
+2. **An unstated area on an individual-house ranking** — `apply_confirmed_defaults()` may add one
+confirmed city or ZIP to a query that selects or ranks individual houses. It refuses aggregation,
+comparison, grouped-geography and named-place questions; one area default is enough, and the current
+request always wins. The added fragments are marked on the plan so capture does not relearn the system's
+own default as fresh evidence.
+
+Everything else stays context. Confirmed themes or layers can make an answer more relevant but cannot
+silently narrow a query.
+
+### 14.6 API and settings
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /api/preferences` | The whole reviewable profile: facts, summary, suggested, confirmed, dismissed. |
+| `GET /api/preferences/context` | The exact confirmed-only prompt block and whether defaults are enabled. |
+| `POST /api/preferences/refresh` | Purge expired evidence and rebuild from what remains. |
+| `POST /api/preferences/layer` | Record a layer toggle as evidence. |
+| `POST /api/preferences/confirm` / `dismiss` / `reset` | Record an explicit decision. |
+| `PUT /api/preferences/fact`, `DELETE /api/preferences/fact/{key}` | Add or remove one explicit profile fact. |
+| `DELETE /api/preferences` | Forget learned memory (saved homes stay). |
+
+Settings: `PREFERENCES_ENABLED`, `PREFERENCES_CAPTURE_ENABLED`,
+`PREFERENCES_REBUILD_AFTER_SIGNAL`, `PREFERENCES_APPLY_DEFAULTS`, `PREFERENCES_CONTEXT_ENABLED`,
+`PREFERENCES_SIGNAL_RETENTION_DAYS`, `PREFERENCES_FRESH_DAYS`, `PREFERENCES_DISMISS_DAYS`,
+`PREFERENCES_MIN_OCCURRENCES`, `PREFERENCES_MIN_SESSIONS`. Disabling the layer leaves the chat and the
+saved-home UI working; the panel reports that it is disabled.
+
+### 14.7 Limits
+
+- Single-owner, local application. Every personal row is keyed by `user_id`, but v1 exposes one owner and
+  no account/authentication layer.
+- It learns recurring **search behaviour**, not taste or intent from prose. A question that produced no
+  successful evidence is not learned.
+- Evidence is capped by retention and aggregation thresholds; a preference cannot be confirmed by the
+  system itself.
+- The only automatic query change is the narrow city/ZIP default above. Themes and layers are never added
+  as SQL filters.
+- `tests/test_preferences.py` covers capture, aggregation, confirmation, dismissal, reset, defaults,
+  prompt precedence, shortlist re-derivation and API contracts; `tests/test_schema_migrations.py` covers
+  the durable tables' migration behaviour.

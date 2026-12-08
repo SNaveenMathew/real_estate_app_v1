@@ -8,18 +8,13 @@ are the facts — add a route, a setting or an approved function and re-run the 
 
 ## HTTP endpoints
 
-59 routes, from `main.app`.
+64 routes, from `main.app`.
 
 | Method | Path | Summary (first docstring line) | Handler |
 |---|---|---|---|
 | GET | `/` |  | sync |
 | GET | `/api/agent/status` | Is the language model reachable, and how busy is the agent? Makes no model call. | sync |
 | POST | `/api/bike/route` | Find a bicycle route between place names or addresses. | async |
-| POST | `/api/cache/clear` |  | sync |
-| GET | `/api/cache/entries` |  | sync |
-| GET | `/api/cache/entry/{cache_key}` | One stored entry in full (the page's inspector).  The answer is data, surfaced as text only. | sync |
-| GET | `/api/cache/graph` | ``include_empty=false`` hides catalog concepts that no cached question has reached yet. | sync |
-| GET | `/api/cache` |  | sync |
 | GET | `/api/chat/progress/{turn_id}/stream` | Stream real-time step progress updates using Server-Sent Events (SSE). | async |
 | GET | `/api/chat/progress/{turn_id}` | Get the current progress snapshot for an agent turn. | sync |
 | POST | `/api/chat` | General chat — cross-house, MSA, national risk questions. | async |
@@ -66,6 +61,16 @@ are the facts — add a route, a setting or an approved function and re-run the 
 | GET | `/api/onboarding/transforms` | The simple key transformations the Data page may offer (see db/transforms.py). | sync |
 | GET | `/api/ontology/graph` | The page's model: only the node kinds the level includes, and only edges between them. | sync |
 | GET | `/api/ontology` | Classes, properties, typed edges, transform vocabulary, coverage and structural issues. | sync |
+| POST | `/api/preferences/confirm` |  | sync |
+| GET | `/api/preferences/context` |  | sync |
+| POST | `/api/preferences/dismiss` |  | sync |
+| DELETE | `/api/preferences/fact/{fact_key}` |  | sync |
+| PUT | `/api/preferences/fact` |  | sync |
+| POST | `/api/preferences/layer` |  | sync |
+| POST | `/api/preferences/refresh` |  | sync |
+| POST | `/api/preferences/reset` |  | sync |
+| DELETE | `/api/preferences` |  | sync |
+| GET | `/api/preferences` |  | sync |
 | GET | `/api/stats` |  | sync |
 | POST | `/api/transit/route` | Find a public transit route between place names or addresses. | async |
 | GET | `/cache` | Historical URL for the same page; the issue called it the cache/connectedness page. | sync |
@@ -146,6 +151,16 @@ Every field of `config.Settings` with its default and the comment that documents
 | `clarification_enabled` | `True` |  |
 | `session_memory_max_turns` | `20` |  |
 | `session_memory_retention_days` | `30` |  |
+| `preferences_enabled` | `True` |  |
+| `preferences_capture_enabled` | `True` |  |
+| `preferences_rebuild_after_signal` | `True` |  |
+| `preferences_apply_defaults` | `True` |  |
+| `preferences_context_enabled` | `True` |  |
+| `preferences_signal_retention_days` | `365` |  |
+| `preferences_fresh_days` | `180` | a stale pattern stops being suggested; a confirmed decision stays |
+| `preferences_dismiss_days` | `180` |  |
+| `preferences_min_occurrences` | `3` |  |
+| `preferences_min_sessions` | `2` |  |
 | `relationship_llm_suggestions_enabled` | `False` |  |
 | `relationship_llm_timeout_s` | `20.0` |  |
 | `presentation_table_max_rows` | `200` |  |
@@ -227,11 +242,7 @@ Every field of `config.Settings` with its default and the comment that documents
 | `llm_completion_cost_per_1m_usd` | `0.0` |  |
 | `eval_fixture_duckdb_path` | `BASE_DIR / 'eval' / 'fixture_data' / 'eval_fixture.duckdb'` |  |
 | `eval_reports_dir` | `BASE_DIR / 'eval' / 'reports'` |  |
-| `eval_traces_dir` | `BASE_DIR / 'eval' / 'traces'` |  |
 | `eval_runs_dir` | `BASE_DIR / 'eval' / 'runs'` |  |
 | `app_host` | `'0.0.0.0'` |  |
 | `app_port` | `8000` |  |
-| `map_default_lat` | `37.0902` |  |
-| `map_default_lon` | `-95.7129` |  |
-| `map_default_zoom` | `5` |  |
 | `carto_api_key` | `''` |  |

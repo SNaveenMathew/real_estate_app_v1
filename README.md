@@ -48,6 +48,11 @@ request text
 | Reply-vs-evidence check & score bounding | Deterministic (`OutputGroundingGuardrail`) |
 | Presentation classification (table/chart/map) | Deterministic (`classify_dataframe`) |
 
+Both chats also receive a confirmed-only preference block (never an unconfirmed suggestion), and a
+confirmed city or ZIP may fill one unstated area on an individual-house ranking. The current request
+always wins; preferences cannot add filters, metrics, SQL clauses or numbers. See
+[Preferences](#preferences) and [Agent Architecture §14](AGENT_ARCHITECTURE.md#14-preferences-review-first-personalization).
+
 The split holds because every LLM call on this path — SQL generation,
 orchestration, and the final answer — runs through the same local, quantized
 model at `temperature=0.0` (see **LLM: run `llama-server`** above). Two things
@@ -110,7 +115,8 @@ architecture; the SQL agent queries physical tables only.
 │  ├─ Bike route planner (start/end inputs with local BikePGH route map)     │
 │  ├─ Transit route planner (General Chat tool with line badges + route map) │
 │  ├─ House Chat (per-property Code Agent)                                   │
-│  └─ General Chat (cross-city Code Agent)                                   │
+│  ├─ General Chat (cross-city Code Agent)                                   │
+│  └─ Preferences panel (review learned defaults)                            │
 └──────────────────────────────┬─────────────────────────────────────────────┘
                                │ HTTP (FastAPI)
 ┌──────────────────────────────▼─────────────────────────────────────────────┐
@@ -144,6 +150,7 @@ architecture; the SQL agent queries physical tables only.
 │  ├─ zhvi                     │
 │  ├─ market_heat_index        │
 │  ├─ cbsa_*                   │
+│  ├─ user_*                   │
 │  └─ geocode_cache            │
 └───────────────┬──────────────┘
                 │
@@ -159,7 +166,7 @@ architecture; the SQL agent queries physical tables only.
 
 ## Prerequisites
 
-- Python 3.11+
+- Python 3.12+
 - `llama-server` (llama.cpp) installed and running, or Ollama as an alternative
 - Phoenix is optional. When `PHOENIX_ENABLED=true`, the app starts a local Phoenix server automatically on `http://127.0.0.1:6006` if that port is available.
 - Internet access is needed for Nominatim geocoding when sold-home addresses or bike-route endpoints are not already cached.
@@ -207,6 +214,13 @@ venv\Scripts\activate        # Windows
 pip install -r requirements.txt
 ```
 
+Or, with [uv](https://docs.astral.sh/uv/), skip the manual venv entirely — `uv.lock` pins the same
+environment, and `uv` creates `.venv` for you:
+
+```bash
+uv sync --frozen
+```
+
 ### 3. Copy environment defaults
 
 ```bash
@@ -218,10 +232,12 @@ The project reads `.env` via `pydantic-settings` and includes defaults for:
 - local `llama-server` or Ollama-backed LLMs
 - model timeout and token caps
 - Phoenix observability endpoint
-- app host/port and default map center
+- app host/port
 - resilience and limits: model retries and circuit breaker, how many chat turns run at once and for how long, SQL
   timeout and row cap, the SQL contract mode (see [Agent Architecture §12](AGENT_ARCHITECTURE.md#12-resilience-verified-sql-scoped-queries-and-bounded-turns)
   and `.env.example`)
+- preference retention, suggestion thresholds and whether confirmed preferences may fill an unstated area
+  (see [Preferences](#preferences))
 
 All settings are optional. The defaults in `config.py` point at a local
 `llama-server` on port `8080`, Phoenix on port `6006`, and the database and
@@ -524,6 +540,53 @@ code-generation retry appears as its own `Code Generation (Attempt 2)` entry, ju
 Progress is delivered over Server-Sent Events (`GET /api/chat/progress/{turn_id}/stream`), with a
 `GET /api/chat/progress/{turn_id}` snapshot the browser falls back to if the stream drops. Both chat endpoints
 accept an optional `turn_id`; the browser generates one per message.
+
+---
+
+## Preferences
+
+The **✨ Preferences** button in the top bar opens a review panel for what the assistant has learned from
+your own use. It is not an automatic profile: the panel shows evidence and suggestions, and nothing is
+applied until you confirm it. The implementation is documented in
+[Agent Architecture §14](AGENT_ARCHITECTURE.md#14-preferences-review-first-personalization).
+
+**What can be learned**
+
+- **Filters** — a recurring city, ZIP, price ceiling, bedroom/bathroom count, square footage, commute
+  limit or Walk Score.
+- **Themes** — subjects you return to, such as walkability, crime & safety, natural hazard risk or market
+  conditions.
+- **Data layers** — commute, market & valuation, Census demographics, transit and similar layers.
+- **Shortlist** — patterns across the homes you actually heart (at least two saved homes).
+- **Combinations** — a recurring bundle of filters, themes and layers, plus a one-line search profile.
+- **Profile facts** — the few explicit facts that transfer between searches, starting with the work
+  location from the Commute tab.
+
+Evidence comes from typed query plans and tool results (never a free-text sentiment scan), plus favorites,
+house views, layer toggles, route requests and commute changes. A refusal, an empty result or a failed
+turn is not treated as evidence.
+
+**Reviewing**
+
+- **Suggested** — shows why a pattern was noticed, its occurrences and sessions, and **Confirm** / **Not now**.
+- **Confirmed** — durable decisions. **Reset** drops one and lets the evidence speak again.
+- **Shortlist** — patterns derived from the homes you hearted.
+- **Profile** — explicit facts, with **Forget** for one fact.
+- **Dismissed** — cooling-off suggestions, with **Try again**.
+
+**Forget all** removes learned signals, preferences and profile facts. Saved homes stay on the map; the
+shortlist is re-derived from those hearts, so the panel and the map cannot disagree.
+
+**What changes in chat.** Confirmed preferences can appear as precedence-aware context in both agents'
+prompts. A confirmed city or ZIP can also fill an *unstated* area on an individual-house ranking query.
+The current request always wins, and a suggestion is never applied. Everything is stored locally in
+DuckDB (`users`, `user_signals`, `user_preferences`, `user_favorites`, `user_profile_facts`); raw question
+text is not stored as preference evidence. The learner is deterministic and idempotent — replaying a turn
+cannot inflate a pattern.
+
+Set `PREFERENCES_ENABLED=false` to disable the layer, `PREFERENCES_CAPTURE_ENABLED=false` to keep the
+panel but stop learning, and `PREFERENCES_APPLY_DEFAULTS=false` to prevent even the narrow area default.
+Retention and thresholds are configurable; see `.env.example`.
 
 ---
 
@@ -930,7 +993,7 @@ SELECT ts, action, object_key FROM catalog_audit ORDER BY id DESC LIMIT 20;
 
 ---
 
-## Caching and the Cache page
+## Caching
 
 Most of the data this app holds changes rarely, and the same work keeps recurring: the same question
 asked twice, a rephrased question the planner routes to the same concepts, and the same SQL statement
@@ -952,7 +1015,7 @@ Two properties make this safe rather than merely fast:
 - **Every entry carries a data fingerprint** — the catalog version, an explicit epoch, and the exact
   row count of every non-cache table. A hit is served only while that fingerprint is unchanged, so
   reloading a dataset can never be answered from stale rows. Entries also expire on `CACHE_TTL_S`
-  (24 h by default), and **Clear cache** on the Cache page moves the epoch forward immediately.
+  (24 h by default), and `cache.invalidate()` moves the epoch forward immediately.
 
 "Semantic" is decided by the deterministic semantic layer, not by an embedding guess: two questions
 share an answer only when `build_query_plan` already routed them to the same concepts, the same
@@ -963,32 +1026,13 @@ signature, so one house's answer is never served for another. It also costs noth
 no embedding service has to be reachable for a hit.
 
 **Storage and retrieval** use the application's own DuckDB: `INSERT OR REPLACE` upserts on a
-`PRIMARY KEY` (DuckDB's ART index) for O(1) key lookups, plus secondary indexes on the columns the page
-filters by. No second database, no new dependency.
-
-### The Cache page
-
-`http://localhost:8000/cache` (or **⚡ Cache** in the top bar) is built like the Data page. The graph
-reads left to right:
-
-- **Abstractions** — the live catalog's semantic concepts: walkability, transit connectivity, risk,
-  price, and anything else the catalog (or a dataset you upload) declares. A concept with no cached
-  questions is still drawn — it is something the assistant can reason about, it just has not been asked
-  twice yet.
-- **Questions** — the cached answers the planner attributed to that concept, with their reuse count.
-- **Tables / CTEs** — what each cached statement reads.
-
-Click any node for its details; a question or a cached model call also shows the stored SQL and
-answer. **Model calls** switches the graph to the prompt cache (role → cached call). Zoom with the
-toolbar, and search to isolate one concept, question or table.
-
-All settings are optional: `CACHE_ENABLED`, `CACHE_PROMPT_ENABLED`, `CACHE_SEMANTIC_ENABLED`,
-`CACHE_SQL_ENABLED`, `CACHE_TTL_S`, `CACHE_MAX_ENTRIES`, `CACHE_SEMANTIC_THRESHOLD`.
+`PRIMARY KEY` (DuckDB's ART index) for O(1) key lookups, plus secondary indexes on the fields the
+lookups filter by. No second database, no new dependency.
 
 ### Limits
 
 - Counts, not checksums. A table whose row count is unchanged but whose rows were edited in place is
-  not caught by the fingerprint; the TTL and **Clear cache** are the answer to that, and reloading a
+  not caught by the fingerprint; the TTL and `cache.invalidate()` are the answer to that, and reloading a
   dataset through the app (which changes the count) is caught immediately.
 - The fingerprint is a set of metadata-only `COUNT(*)` calls, memoized for
   `CACHE_FINGERPRINT_TTL_S` (3 s), so a reload can take up to that long to be noticed.
@@ -1050,22 +1094,33 @@ higher for structured output; `CATALOG_LLM_DISABLE_THINKING=true` (default) asks
 ## Project Structure
 
 ```
-main.py               FastAPI app + all HTTP endpoints
+main.py               FastAPI app assembly, router registration and static mounts
 config.py             All settings (paths, models, ports)
 setup_data.py         One-time data loader script
 run_eval.py            Agent evaluation pipeline entry point
 update_eval_ground_truth.py  Regenerate golden expectations from fixture SQL
+pyproject.toml         Ruff/pytest/tool configuration; uv-compatible dependency metadata
+uv.lock                Reproducible dependency lock for `uv sync --frozen`
 
 api/
+  houses.py           Houses, favorites, descriptions, photos and NRI HTTP API
+  chat.py             Chat, progress stream and agent-status HTTP API
+  preferences.py      Review, confirm, dismiss, reset and forget learned preferences
   onboarding.py       Data page HTTP API (/api/onboarding/*)
+  ontology.py         Ontology document and graph HTTP API (/api/ontology/*)
   commute.py          Commute tab HTTP API (/api/commute/*)
   map_layers.py       Map layer panel HTTP API (/api/layers/*)
   transit.py          Transit routing HTTP API (/api/transit/*)
+  bike.py             Bike routing HTTP API (/api/bike/*)
   data_sources.py     Built-in dataset registry and refresh API (/api/data-sources/*)
-  cache.py            Cache page HTTP API (/api/cache/*)
+  jobs.py             Background job status API (/api/jobs/*)
+  system.py           App statistics and client configuration (/api/stats, /api/config)
+  common.py           Shared API schemas and JSON-safe helpers
+  uploads.py          Shared upload validation and staging
 
 agents/
   tools.py            LangChain tools (SQL, vector search, price estimation, bike routing, transit routing)
+  code_agent_runtime.py  Shared safe-DSL validator/executor used by both Code Agents
   query_planner.py    Deterministic analytical query planning and semantic mappings
   house_agent.py      Per-house Code Agent
   general_agent.py    General Code Agent
@@ -1078,11 +1133,15 @@ db/
   catalog_store.py    Catalog persistence in DuckDB (catalog_* tables), seed sync, workflow state
   catalog_seed.py     Built-in table/relationship/concept definitions (seed only)
   catalog_model.py    Catalog dataclasses + concept DSL
+  criteria.py         Curated criterion vocabulary and query-eligibility gate
+  user_memory.py      Durable user identity, signals, preferences, favorites and facts
+  common.py           Shared JSON/text/SQL helpers
   vector_store.py     ChromaDB — embed, store, search text documents
 
 services/
   data_loader.py      Parsers for Redfin, NRI, Census, Sold, Crime, FTA
   data_sources.py     Built-in dataset registry, health check, and refresh orchestrator
+  preferences.py      Deterministic preference learning, review profile and application seams
   zillow_sources.py   Parsers for Zillow Home Value Index (ZHVI) and Market Heat Index datasets
   geocoder.py         Address geocoding and caching for sold homes
   guardrails.py       Prompt injection detection, query complexity limits, and SQL allowlist guardrails
@@ -1097,13 +1156,15 @@ services/
   house_links.py      Rows of user-added datasets linked to one house (House Chat)
   commute.py          Commute times: work-address lookup, OSRM/OpenTripPlanner clients, refresh job
   map_layers.py       Generic, catalog-driven map layer classification and data builders
-  cache.py            Shared prompt / semantic / SQL result cache + the Cache page's graph model
+  cache.py            Shared prompt / semantic / SQL result cache
   routing_common.py   Shared Dijkstra, spatial snapping, bearings, and Nominatim caching
   transit_routing.py  Multimodal transit routing engine (bounding box queries, transfer graph, directions)
 
 eval/
   fixtures.py         Builds a small deterministic DB with hand-verifiable answers
   golden_set.py        The golden examples (structured + free-text)
+  holistic_set.py      Typed evaluator/capability/behaviour taxonomy and path contracts
+  trace_metrics.py     Trace, SQL, tool, latency and path analysis for saved spans
   scoring.py            Assert-equal scoring for structured examples
   judge.py              LLM-as-judge scoring for free-text examples
   mock_agent.py         Scripted stand-in used only by --mock (harness smoke test)
@@ -1111,13 +1172,19 @@ eval/
   reports/              Timestamped JSON + Markdown reports land here
 
 static/
-  index.html          Leaflet map + sidebar + chat UI
+  index.html          Leaflet map + sidebar + chat UI + preferences panel
   style.css            App styles, BikePGH route visuals, route planner UI, chat table/chart/map artifacts
   app.js              Frontend logic, layer toggles, bike route rendering, chat artifact rendering (table/chart/map)
+  preferences.js/.css Preferences review panel: suggestions, confirmed, shortlist, facts, dismissed
+  dom.js              Shared DOM helpers used by the page scripts
   data.html/.css/.js  The Data page: catalog map + dataset workbench
-  cache.html/.css/.js The Cache page: abstractions → cached questions → tables
+  cache.html/.css/.js The ontology page: classes, properties and relations (served at /ontology and /cache)
   commute.js          The Commute tab and the commute-minutes map layer
   layers.js           The Map Layers panel: builds the toggle list from /api/layers and renders every kind
+
+scripts/
+  gen_docs_tables.py  Regenerate docs/REFERENCE.md and eval/CAPABILITY_MATRIX.md
+  check_dependency_sync.py  Verify requirements.txt and pyproject.toml agree
 
 observability.py      Phoenix tracing + Prometheus metrics helper
 
@@ -1146,7 +1213,7 @@ the configured port, the app reuses it and does not start a second process.
 
 - Trace collection is configured via `PHOENIX_COLLECTOR_ENDPOINT`, `PHOENIX_PROTOCOL`,
   and `PHOENIX_UI_URL`
-- The General Chat flow records agent, tool, and validation spans
+- General Chat and House Chat record agent, tool, and validation spans
 - This is intentionally fail-open: if Phoenix is unavailable, the app continues
   running normally
 
@@ -1171,7 +1238,7 @@ The browser uses these main endpoints:
 | `PUT /api/house/{id}/description` | Save custom description for a house |
 | `DELETE /api/house/{id}/description` | Delete custom description for a house |
 | `GET /api/house/{id}/documents` | List stored documents and photos for a house |
-| `POST /api/house/{id}/documents` | Upload a document or photo for a house |
+| `POST /api/house/{id}/photo` | Upload a photo for a house |
 | `GET /api/nri/{tract_fips}` | Return NRI hazard breakdown and scores for a tract |
 | `GET /api/stats` | Application statistics (house count, favorites, data coverage) |
 | `GET /api/layers/crime` | Return the viewport's severity-weighted crime grid |
@@ -1184,6 +1251,8 @@ The browser uses these main endpoints:
 | `POST /api/house/{id}/chat` | Ask the agent about one house |
 | `GET /api/chat/progress/{turn_id}` | Snapshot of one turn's step progress |
 | `GET /api/chat/progress/{turn_id}/stream` | Server-Sent Events stream of step progress updates |
+| `GET /api/agent/status` | Is the model reachable, and how busy is the agent queue? |
+| `GET /api/preferences` | Reviewable preference profile (facts, summary, suggestions, decisions) |
 | `GET /metrics` | Expose Prometheus metrics |
 
 ---
@@ -1208,16 +1277,14 @@ The browser uses these main endpoints:
 
 ---
 
-### Cache endpoints
+### Ontology page
 
 | Method | Path | Purpose |
 |---|---|---|
-| GET | `/cache` | The Cache page |
-| GET | `/api/cache` | Counters: prompt / semantic / SQL entries, reuses, current data fingerprint |
-| GET | `/api/cache/graph[?include_empty=]` | The page's node/edge model (abstractions → questions → tables) |
-| GET | `/api/cache/entries[?kind=&q=&limit=]` | Stored rows for the inspector |
-| GET | `/api/cache/entry/{cache_key}` | One stored entry in full (its SQL and answer) |
-| POST | `/api/cache/clear` | `{"kind": "prompt" \| "semantic" \| "sql"}` or `{}` for everything |
+| GET | `/ontology` | The ontology page: classes, properties and relations |
+| GET | `/cache` | Historical URL for the same page |
+| GET | `/api/ontology` | Full ontology document, coverage and structural issues |
+| GET | `/api/ontology/graph[?level=overview\|model\|full]` | The page's projection of that document |
 
 ---
 
@@ -1250,6 +1317,21 @@ The browser uses these main endpoints:
 | POST | `/api/data-sources/health` | Check upstream download link reachability for configured sources |
 | POST | `/api/data-sources/{key}/refresh` | Upload a new data file or trigger refresh for a built-in source |
 
+### Preference endpoints
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/api/preferences` | The reviewable profile: facts, summary, suggested/confirmed/dismissed |
+| GET | `/api/preferences/context` | The confirmed-only prompt block and whether defaults are enabled |
+| POST | `/api/preferences/refresh` | Purge expired evidence and rebuild the profile |
+| POST | `/api/preferences/layer` | Record a map-layer use as evidence |
+| POST | `/api/preferences/confirm` | Confirm a suggestion (durable) |
+| POST | `/api/preferences/dismiss` | Dismiss a suggestion for a cooling-off window |
+| POST | `/api/preferences/reset` | Undo a decision and let the evidence speak again |
+| PUT | `/api/preferences/fact` | Add or update one explicit profile fact |
+| DELETE | `/api/preferences/fact/{fact_key}` | Remove one profile fact |
+| DELETE | `/api/preferences` | Forget learned memory; saved homes stay |
+
 ---
 
 ## Evaluation
@@ -1275,7 +1357,10 @@ python run_eval.py --phase judge    --run-id gemma-4-26b-a4b-20261126
 ```
 
 Each run is stored under its own `eval/runs/<run-id>/` directory (`generations.jsonl`, `manifest.json`,
-`report.json`/`report.md`, and one trace per example under `traces/`). The default run id is
+`report.json`/`report.md`, and one trace per example under `traces/`). `eval/trace_metrics.py` turns those
+traces into route, tool, SQL, latency, token and error metrics, and `eval/holistic_set.py` adds the
+evaluator/capability/behaviour taxonomy plus 19 path contracts. `--phase judge` re-analyzes saved traces, so
+path evidence is available without a second model run. The default run id is
 `<model-slug>-<timestamp>`, so a Gemma round, a GLM-4.7 round and a Qwen 3.8 round never overwrite each
 other's traces or reports; pass `--run-id` to label a round explicitly and `--run-dir` to place it elsewhere.
 `--clear-cache` empties the persistent prompt, semantic and SQL caches (plus the in-process concept
@@ -1289,11 +1374,14 @@ or pass `--allow-self-judge` to record the run knowing what it is. `--calibrate`
 tolerance, percentage, empty) plus two free-text rubric answers, so a scorer or judge that has drifted to
 always-pass fails a check instead of quietly inflating every score.
 
-The set has **101 examples** (87 General Chat, 14 House Chat; 84 structured, 17 free-text): the original
+The set has **103 examples** (88 General Chat, 15 House Chat; 85 structured, 18 free-text): the original
 53, 10 typo/paraphrase variants, 5 injection attempts, 5 multi-turn follow-ups (their history is part of
 the example), 3 deliberately too-broad questions whose correct answer is an honest bound, 12 crime /
-bike / transit / commute examples so those four capabilities have a quality gate too, and 13 geography,
-boundary and market cases added so every one of the 25 agent-visible tables has at least one example. A full run covers all of them or exits non-zero; a filtered run is
+bike / transit / commute examples so those four capabilities have a quality gate too, 13 geography,
+boundary and market cases added so every one of the 25 agent-visible tables has at least one example, and
+2 saved-home cases (`favorite_house_count`, `house_favorite_status`). The holistic layer classifies these as
+**84 exact ground-truth, 18 LLM-judge and 1 clarification** cases, plus the separate **10 live SQL-ground-truth**
+cases in `eval/real_data.py`. A full run covers all of them or exits non-zero; a filtered run is
 labelled partial in the report and exits 2 unless `--allow-partial` is passed, because a subset that passes
 says nothing about the examples it skipped.
 
@@ -1371,7 +1459,7 @@ capabilities currently covered by the deterministic evaluation fixture.
 | Area | Supported questions and behavior | Fixture coverage |
 |------|----------------------------------|------------------|
 | House inventory | Counts, city/state/status filters, price aggregates, Walk/Bike/Transit scores, missing-score checks, and rankings | Strong |
-| House inventory scope | “My houses” means the full inventory; saved/favorites require explicit list or favorite wording | Supported, but weakly tested because all fixture houses are favorites |
+| House inventory scope | “My houses” means the full inventory; saved/favorites require explicit list or favorite wording | Supported; saved-home count/status have dedicated cases, but all fixture houses are favorites, so a missing favorite filter is not tested |
 | MSA and tract population | Population totals, rankings, named-MSA comparisons, and specific tract queries | Strong |
 | NRI risk | Overall/composite risk, riverine flooding, hurricane, wildfire, other canonical hazards, averages, and rankings | Strong for documented joins and populated fixture columns |
 | MSA to NRI analysis | Uses `census_msa -> cbsa_counties -> nri_tracts`, including top-N-by-population universes and MSA-grain aggregation | Strong for the documented pattern |
@@ -1434,7 +1522,7 @@ The current data model and approved General Chat functions do not provide:
 
 ### Evaluation fixture limits
 
-The 101-example golden set covers only data populated by `eval/fixtures.py`:
+The 103-example golden set covers only data populated by `eval/fixtures.py`:
 
 - Six houses across Pittsburgh, Denver, Miami, and Austin
 - Census tract and MSA populations for four named metros
@@ -1565,12 +1653,29 @@ These utility scripts and tests are intended for debugging, data validation, eva
 `data/real_estate.duckdb` and the live catalog, so they cannot pass on a clean checkout or while the app
 holds the database open. Run them deliberately with `pytest -m integration`.
 
+The full suite runs with one command from a clean checkout (no hand-built venv):
+
+```bash
+uv run --frozen pytest tests eval/tests -q
+```
+
+`uv run` creates `.venv`, installs exactly the versions in `uv.lock`, and applies `pytest.ini` (so
+integration tests stay excluded). If you prefer an existing environment, `python -m pytest tests eval/tests -q`
+runs the same tests.
+
+`scripts/check_dependency_sync.py` keeps `requirements.txt` (what Docker/CI install) and `pyproject.toml`
+in step with `uv.lock`; CI runs it before the suite, and `pytest` runs its pin/lock checks too.
+
 - `tests/test_guardrails.py`: Full test suite for multi-layer guardrails (Input prompt injection defense, Code AST sandboxing, read-only SQL validation, output grounding) plus microsecond latency benchmark. Usage: `python tests/test_guardrails.py`
 - `tests/test_bikepg_h_visualization.py`: Regression checks verifying BikePGH visualization specs and styling matches ground truth. Usage: `python tests/test_bikepg_h_visualization.py`
 - `tests/test_transit_integration.py`: End-to-end unit and integration tests for FTA dataset loading, DuckDB schemas, catalog seed definitions, metadata, routing engine, and API endpoints. Usage: `pytest -m integration tests/test_transit_integration.py`
 - `tests/test_playwright_transit.py`: Browser end-to-end verification using Playwright, verifying the Transit Routes map layer rendering, General Chat query handling with the local LLM, and route card artifact visualization. Usage: `pytest tests/test_playwright_transit.py`
-- `run_eval.py`: Agent evaluation pipeline. Runs the golden set examples against real agents or mock fixture DB, scores them, and writes timestamped reports to `eval/reports/`. Usage: `python run_eval.py [--mock] [--calibrate]`
+- `tests/test_preferences.py`: Deterministic preference capture, aggregation, confirmation/dismissal/reset, prompt precedence, shortlist re-derivation and API coverage.
+- `tests/test_criteria.py` and `tests/test_schema_migrations.py`: Criterion eligibility gate and in-place schema upgrades that preserve existing values.
+- `eval/tests/test_holistic_set.py` and `eval/tests/test_trace_metrics.py`: Typed evaluator/path taxonomy and trace/SQL/path metric extraction, including a real exported trace.
+- `run_eval.py`: Agent evaluation pipeline. Runs the golden set examples against real agents or mock fixture DB, scores them, and writes timestamped reports to `eval/reports/`. Usage: `python run_eval.py [--mock] [--calibrate]`; `--phase generate` and `--phase judge` split model generation from trace re-analysis.
 - `eval/real_data.py`: Ten-question tier scored against checked-in SQL on the real database (integration). Usage: `pytest -m integration tests/test_real_data_eval.py`
+- `python scripts/gen_docs_tables.py --check`: Fail when `docs/REFERENCE.md` or `eval/CAPABILITY_MATRIX.md` is stale; `--write` regenerates both.
 - `debug_bike_route.py`: Lightweight checks for BikePGH city-key normalization and routing helpers. Usage: `python debug_bike_route.py`
 - `debug_flood_query.py`: Step-by-step SQL debugger for the flood-risk query; runs CTEs, prints table counts, join diagnostics, and sample rows to pinpoint where the chain breaks. Usage: `python debug_flood_query.py`
 - `debug_nri_columns.py`: Inspect the NRI shapefile's DBF column names and show NULL counts for hazard columns in `nri_tracts`. Usage: `python debug_nri_columns.py`
@@ -1642,4 +1747,3 @@ The bike/crime intermediate visualization and the routing filter now share one c
 ## License
 
 This project is licensed under the [MIT License](LICENSE).
-

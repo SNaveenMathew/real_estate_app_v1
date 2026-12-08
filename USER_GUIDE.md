@@ -21,14 +21,15 @@ overview and complete technical and setup documentation, see the [README](README
 4. [House Chat](#house-chat)
 5. [General Chat](#general-chat)
 6. [Thinking process](#thinking-process)
-7. [Map layers](#map-layers)
-8. [Bike route planner](#bike-route-planner)
-9. [Transit routes & route planner](#transit-routes--route-planner)
-10. [Commute times](#commute-times)
-11. [The Data page](#the-data-page)
-12. [Keeping data fresh](#keeping-data-fresh)
-13. [Troubleshooting](#troubleshooting)
-14. [Privacy](#privacy)
+7. [Preferences](#preferences)
+8. [Map layers](#map-layers)
+9. [Bike route planner](#bike-route-planner)
+10. [Transit routes & route planner](#transit-routes--route-planner)
+11. [Commute times](#commute-times)
+12. [The Data page](#the-data-page)
+13. [Keeping data fresh](#keeping-data-fresh)
+14. [Troubleshooting](#troubleshooting)
+15. [Privacy](#privacy)
 
 ---
 
@@ -144,6 +145,34 @@ panel; sending a message in General Chat or House Chat opens it for you and it u
   **✓ result**. The finished list stays on screen until you send your next question.
 - The answer itself appears in the chat as usual; a **Thinking process** link under any answer reopens the panel.
 - If a step fails, it is marked `✗` and the badge reads **Failed** instead of **Completed**.
+
+---
+
+## Preferences
+
+The **✨ Preferences** button in the top bar opens a review panel for what the assistant has learned
+from your searches, your shortlist and the data layers you use. Nothing is applied automatically: the
+panel shows the evidence, and only **Confirm** makes a preference durable.
+
+The panel has five tabs:
+
+- **Suggested** — filters, themes and layers that recur across your searches. Each card says how many
+  times it was seen, across how many sessions, and why it was suggested. Use **Confirm** to keep it or
+  **Not now** to silence it for a cooling-off period.
+- **Confirmed** — your durable decisions. **Reset** removes one and lets the evidence speak again.
+- **Shortlist** — patterns across the homes you hearted. This needs at least two saved homes.
+- **Profile** — explicit facts such as your work location; they transfer between searches but are not
+  inferred from what you type.
+- **Dismissed** — suggestions in their cooling-off period, with **Try again**.
+
+**Forget all** clears learned signals, preferences and profile facts. Your saved homes stay on the map;
+the shortlist is rebuilt from those hearts, so the panel and the map stay consistent.
+
+Confirmed preferences can make both chats more relevant: they appear as precedence-aware context, and a
+confirmed city or ZIP can fill an *unstated* area on an individual-house ranking question. A place or
+constraint you name in the current question always wins. The README's [Preferences](README.md#preferences)
+section covers the full behavior and settings, and the Agent Architecture's
+[section 14](AGENT_ARCHITECTURE.md#14-preferences-review-first-personalization) covers the implementation.
 
 ---
 
@@ -300,5 +329,6 @@ table. The README also documents [data sources](README.md#data-sources), [bike r
 - **Commute times** use public routing servers by default. See the README's [Commute times](README.md#commute-times)
   section for the exact data sent and self-hosting instructions.
 - **Routing endpoints**: Bike and transit routing use Nominatim for geocoding input place names (cached locally in DuckDB). The route graphs and calculations themselves run entirely on your local machine using local DuckDB tables.
+- **Preferences** are learned and stored locally in DuckDB. The evidence stores typed query-plan facts and UI actions, not raw question text. **Forget all** removes it; `PREFERENCES_CAPTURE_ENABLED=false` stops new learning.
 - Everything else — your houses, descriptions, photos, risk data, and chat history —
   stays in the local DuckDB/Chroma files under `data/`.
