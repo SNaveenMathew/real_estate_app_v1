@@ -16,11 +16,6 @@ def safe_dict(d: dict) -> dict:
     return {k: safe_value(v) for k, v in d.items()}
 
 
-# Backward compatibility aliases
-_safe = safe_value
-_safe_dict = safe_dict
-
-
 class ChatRequest(BaseModel):
     message: str
     history: list[dict] = []  # [{"role": "user"|"assistant", "content": "..."}]

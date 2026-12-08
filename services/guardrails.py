@@ -597,29 +597,3 @@ class GuardrailManager:
     @staticmethod
     def inspect_sql(sql_query: str) -> GuardrailResult:
         return CodeAgentGuardrail.validate_sql(sql_query)
-
-    @staticmethod
-    def inspect_output(
-        user_message: str,
-        reply_text: str,
-        tool_outputs: list[tuple[str, str]],
-    ) -> GuardrailResult:
-        t0 = time.perf_counter()
-        reasons: list[str] = []
-        risk_score = 0.0
-
-        # Score boundary check
-        score_res = OutputGroundingGuardrail.validate_scores_in_text(reply_text)
-        if not score_res.passed:
-            reasons.extend(score_res.reasons)
-            risk_score += score_res.risk_score
-
-        t1 = time.perf_counter()
-        return GuardrailResult(
-            passed=len(reasons) == 0,
-            sanitized_text=reply_text,
-            reasons=reasons,
-            risk_score=min(1.0, risk_score),
-            latency_ms=(t1 - t0) * 1000.0 + score_res.latency_ms,
-            metadata={"outlines_active": OUTLINES_AVAILABLE},
-        )

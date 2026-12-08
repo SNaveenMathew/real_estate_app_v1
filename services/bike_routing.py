@@ -422,25 +422,6 @@ def _crime_hotspot_cells(
     ]
 
 
-def _crime_density_cells(
-    city: Optional[str], grid_deg: float = DEFAULT_CRIME_GRID_DEG, max_cells: int = 5000
-) -> list[dict]:
-    """Return the same crime-density cells and intensity score shown to the user.
-
-    Both the map and routing consume the shared aggregate so there is no second,
-    silently different crime model.
-    """
-    cells = _crime_density_aggregate(city, grid_deg)
-    if not cells:
-        return []
-    cells = sorted(
-        cells,
-        key=lambda c: (float(c["intensity"]), int(c["incident_count"]), float(c["weighted_score"])),
-        reverse=True,
-    )[:max_cells]
-    return cells
-
-
 def _graph_network_features(graph: dict, max_edges: int = 25000) -> list[dict]:
     """Serialize the currently filtered BikePGH graph for the intermediate map."""
     features = []
@@ -719,21 +700,6 @@ def _segment_crime_exposure(
         **sampled,
         "intersects_hotspot": bool(intersects_hotspot),
         "blocked": bool(intersects_hotspot),
-    }
-
-
-def _edge_feature(a, b, *, color="#4b5563", dashed=False, blocked=False):
-    return {
-        "type": "Feature",
-        "properties": {
-            "color": color,
-            "dashed": bool(dashed),
-            "blocked_by_crime": bool(blocked),
-        },
-        "geometry": {
-            "type": "LineString",
-            "coordinates": [[float(a[0]), float(a[1])], [float(b[0]), float(b[1])]],
-        },
     }
 
 

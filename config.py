@@ -245,15 +245,11 @@ class Settings(BaseSettings):
     # ── Evaluation: fixtures & reports ──────────────────────────────────────
     eval_fixture_duckdb_path: Path = BASE_DIR / "eval" / "fixture_data" / "eval_fixture.duckdb"
     eval_reports_dir: Path = BASE_DIR / "eval" / "reports"
-    eval_traces_dir: Path = BASE_DIR / "eval" / "traces"
     eval_runs_dir: Path = BASE_DIR / "eval" / "runs"
 
     # ── App ──────────────────────────────────────────────────────────────────
     app_host: str = "0.0.0.0"
     app_port: int = 8000
-    map_default_lat: float = 37.0902
-    map_default_lon: float = -95.7129
-    map_default_zoom: int = 5
     carto_api_key: str = ""
 
 
