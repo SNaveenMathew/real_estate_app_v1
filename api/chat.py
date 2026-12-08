@@ -16,6 +16,7 @@ from agents.general_agent import run_general_chat, PROGRESS_STEPS as GENERAL_PRO
 from agents import llm_resilience, turn_runner, turn_progress
 from observability import phoenix_enabled
 from services import session_memory
+from services import preferences as user_preferences
 from api.common import ChatRequest
 
 router = APIRouter(tags=["chat"])
@@ -27,8 +28,6 @@ def turn_failure(exc: BaseException) -> HTTPException:
         traceback.print_exception(type(exc), exc, exc.__traceback__)  # unexpected: keep stack in server log
     return HTTPException(status_code, message, headers=headers or None)
 
-
-_turn_failure = turn_failure  # alias for backwards compatibility
 
 # The browser opens the progress stream before the POST that registers the turn reaches the server.
 _TRACKER_WAIT_S = 5.0
@@ -85,8 +84,8 @@ async def house_chat(house_id: str, req: ChatRequest):
 
     _seed_progress(req.turn_id, HOUSE_PROGRESS_STEPS)
     try:
-        reply, updated_history, artifacts = await turn_runner.run_turn(
-            run_house_chat, house_id, question, history, turn_id=req.turn_id
+        reply, updated_history, artifacts, house_meta = await turn_runner.run_turn(
+            run_house_chat, house_id, question, history, include_metadata=True, turn_id=req.turn_id
         )
     except Exception as e:
         raise turn_failure(e)
@@ -99,6 +98,17 @@ async def house_chat(house_id: str, req: ChatRequest):
         session_memory.append_turn(req.session_id, "house", req.message, reply, house_id=house_id, turn_id=req.turn_id)
     except Exception:
         pass  # memory is a convenience; the answer already exists
+
+    try:
+        user_preferences.record_turn(
+            question=req.message,
+            agent_key=f"house:{house_id}",
+            session_id=req.session_id,
+            turn_id=req.turn_id,
+            metadata=house_meta,
+        )
+    except Exception:
+        pass  # preference capture must never fail a delivered answer
 
     trace_url = updated_history[-1].get("trace_url") if updated_history else None
     return {
@@ -136,6 +146,18 @@ async def general_chat(req: ChatRequest):
         session_memory.append_turn(req.session_id, "general", req.message, reply, turn_id=req.turn_id)
     except Exception:
         pass  # see house_chat
+
+    try:
+        user_preferences.record_turn(
+            question=req.message,
+            agent_key="general",
+            session_id=req.session_id,
+            turn_id=req.turn_id,
+            plan=(observability or {}).get("plan"),
+            metadata=observability or {},
+        )
+    except Exception:
+        pass  # preference capture must never fail a delivered answer
 
     return {
         "reply": reply,

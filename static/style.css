@@ -11,10 +11,15 @@ body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   color: #fff; flex-shrink: 0; z-index: 1000;
   box-shadow: 0 2px 8px rgba(0,0,0,.3);
 }
-.topbar-left { display: flex; align-items: center; gap: 16px; }
-.logo { font-size: 17px; font-weight: 700; letter-spacing: -.3px; }
+.topbar-left { display: flex; align-items: center; gap: 16px; min-width: 0; }
+.logo { font-size: 17px; font-weight: 700; letter-spacing: -.3px;
+        min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .stats { font-size: 12px; color: #aac; background: rgba(255,255,255,.08);
-         padding: 3px 10px; border-radius: 20px; }
+         padding: 3px 10px; border-radius: 20px; white-space: nowrap; }
+.topbar-right { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.topbar-right > * { flex: 0 0 auto; }
+.topbar-right .btn-data { margin-right: 0; }
+.topbar-right .btn-thinking, .topbar-right .btn-sidebar-toggle { margin-left: 0; }
 .btn-general {
   background: #4f8ef7; color: #fff; border: none; border-radius: 8px;
   padding: 8px 16px; font-size: 13px; font-weight: 600; cursor: pointer;

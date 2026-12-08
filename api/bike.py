@@ -15,7 +15,14 @@ router = APIRouter(tags=["bike"])
 async def get_bike_route(req: BikeRouteRequest):
     """Find a bicycle route between place names or addresses."""
     try:
-        return await bike_routing.route_bike(req.start, req.end, city=req.city)
+        result = await bike_routing.route_bike(req.start, req.end, city=req.city)
+        try:
+            from services import preferences as user_preferences
+
+            user_preferences.record_route("bike", start=req.start, end=req.end, city=req.city)
+        except Exception:
+            pass  # route evidence is best-effort; the route is the product
+        return result
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))
     except Exception as e:

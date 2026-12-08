@@ -79,6 +79,21 @@ class Settings(BaseSettings):
     # Sessions whose newest turn is older than this are deleted at startup: per-session trimming
     # bounds one conversation, not the number of conversations that ever existed. 0 disables it.
     session_memory_retention_days: int = 30
+    # ── User preferences (services/preferences.py) ───────────────────────────
+    # Durable, reviewable memory learned from typed plans, data layers, themes
+    # and the shortlist.  Capture never changes an answer; a confirmed
+    # preference can fill an unstated area on a house-ranking query, and a
+    # compact confirmed-only block is offered to the agents as context.
+    preferences_enabled: bool = True
+    preferences_capture_enabled: bool = True
+    preferences_rebuild_after_signal: bool = True
+    preferences_apply_defaults: bool = True
+    preferences_context_enabled: bool = True
+    preferences_signal_retention_days: int = 365
+    preferences_fresh_days: int = 180  # a stale pattern stops being suggested; a confirmed decision stays
+    preferences_dismiss_days: int = 180
+    preferences_min_occurrences: int = 3
+    preferences_min_sessions: int = 2
     # Dataset onboarding: a model may suggest extra column pairs to TEST for joins (services/relationship_suggestions.py).
     # Off by default: it adds one model call to onboarding. Suggested pairs are still validated against the data and
     # still need the user's approval.

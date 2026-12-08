@@ -15,7 +15,14 @@ router = APIRouter(tags=["transit"])
 async def get_transit_route(req: TransitRouteRequest):
     """Find a public transit route between place names or addresses."""
     try:
-        return await transit_routing.route_transit(req.start, req.end, city=req.city)
+        result = await transit_routing.route_transit(req.start, req.end, city=req.city)
+        try:
+            from services import preferences as user_preferences
+
+            user_preferences.record_route("transit", start=req.start, end=req.end, city=req.city)
+        except Exception:
+            pass  # route evidence is best-effort; the route is the product
+        return result
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))
     except Exception as e:

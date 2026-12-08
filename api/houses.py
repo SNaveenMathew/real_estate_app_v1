@@ -22,6 +22,7 @@ from api.uploads import sanitize_filename, save_stream, sniff_image_extension
 from config import settings
 import db.duckdb_store as store
 import db.vector_store as vs
+from services import preferences as user_preferences
 
 router = APIRouter(tags=["houses"])
 
@@ -87,6 +88,10 @@ def get_house(house_id: str):
     house = store.get_house(house_id)
     if not house:
         raise HTTPException(404, "House not found")
+    try:
+        user_preferences.record_house_view(house_id)
+    except Exception:
+        pass  # a preference signal is never allowed to fail a house view
     house = safe_dict(house)
     docs = vs.get_house_documents(house_id)
     nri = None
@@ -105,6 +110,10 @@ def toggle_favorite(house_id: str):
     if not house:
         raise HTTPException(404, "House not found")
     new_val = store.toggle_favorite(house_id)
+    try:
+        user_preferences.record_favorite(house_id, new_val)
+    except Exception:
+        pass  # the favorite already changed; memory catches up on the next rebuild
     return {"house_id": house_id, "is_favorite": new_val}
 
 

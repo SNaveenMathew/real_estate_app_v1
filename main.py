@@ -11,9 +11,7 @@ import logging
 import re
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Optional
-
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import HTMLResponse
@@ -26,7 +24,6 @@ from observability import (
     initialize_observability,
     ensure_phoenix_server,
     stop_phoenix_server,
-    phoenix_enabled,
 )
 
 # Segmented API routers
@@ -40,20 +37,13 @@ from api import (
     data_sources_router,
     map_layers_router,
     onboarding_router,
-    cache_router,
     ontology_router,
     jobs_router,
+    preferences_router,
 )
-from api.common import (
-    safe_value as _safe,
-    safe_dict as _safe_dict,
-    ChatRequest,
-    DocumentRequest,
-    BikeRouteRequest,
-)
-from api.chat import turn_failure as _turn_failure
+
+# Resolved through ``sys.modules`` by api/chat.py, so tests can replace the turn function.
 from agents.general_agent import run_general_chat
-from agents.house_agent import run_house_chat
 
 logger = logging.getLogger(__name__)
 
@@ -73,6 +63,20 @@ async def lifespan(app: FastAPI):
             logger.info("session memory: removed %s turn(s) older than the retention window", purged)
     except Exception:
         logger.debug("session memory retention skipped", exc_info=True)
+    try:
+        from services import preferences
+
+        removed = preferences.purge()
+        if removed:
+            logger.info("user preferences: removed %s signal(s) older than the retention window", removed)
+        # Rebuild once at startup so a first visit is not empty: existing
+        # favorites and the last retained evidence produce the same reviewable
+        # suggestions the live capture would, without waiting for a new turn.
+        rebuilt = preferences.rebuild()
+        if rebuilt.get("preferences"):
+            logger.info("user preferences: %s reviewable preference(s) at startup", rebuilt["preferences"])
+    except Exception:
+        logger.debug("preference signal retention skipped", exc_info=True)
     try:
         yield
     finally:
@@ -114,9 +118,9 @@ app.include_router(commute_router)
 app.include_router(data_sources_router)
 app.include_router(map_layers_router)
 app.include_router(onboarding_router)
-app.include_router(cache_router)
 app.include_router(ontology_router)
 app.include_router(jobs_router)
+app.include_router(preferences_router)
 
 # Prometheus metrics endpoint
 app.mount("/metrics", make_asgi_app(), name="metrics")
@@ -130,30 +134,38 @@ static_dir = Path("static")
 if static_dir.exists() and static_dir.is_dir():
     app.mount("/static", StaticFiles(directory="static"), name="static")
 
-    def _static_version() -> str:
-        """MD5 of assets — changes whenever any of them changes."""
-        h = hashlib.md5()
-        for name in ("sanitize.js", "app.js", "commute.js", "layers.js", "style.css"):
+    def _asset_version(names: tuple[str, ...], length: int = 8) -> str:
+        """SHA-1 of the named assets — changes whenever any of them changes."""
+        h = hashlib.sha1()
+        for name in names:
             p = static_dir / name
             if p.exists():
                 h.update(p.read_bytes())
-        return h.hexdigest()[:8]
+        return h.hexdigest()[:length]
 
-    _STATIC_VER = _static_version()
+    def _cache_bust(html: str, version: str) -> str:
+        """Point every /static js/css reference at the given version."""
+        return re.sub(
+            r'(/static/[^"\']+\.(?:js|css))(\?v=[^"\']*)?',
+            lambda m: f"{m.group(1)}?v={version}",
+            html,
+        )
+
+    _STATIC_VER = _asset_version(
+        ("sanitize.js", "app.js", "commute.js", "layers.js", "preferences.js", "style.css", "preferences.css")
+    )
 
     @app.get("/data", response_class=HTMLResponse)
     def data_page():
         """The Data page: schema map, dataset upload, and review of proposed catalog changes."""
         html = (static_dir / "data.html").read_text(encoding="utf-8")
-        ver = hashlib.sha1(b"".join((static_dir / n).read_bytes() for n in ("data.js", "data.css"))).hexdigest()[:10]
-        html = re.sub(r"(/static/[\w./-]+\.(?:js|css))(\?v=\w+)?", lambda m: f"{m.group(1)}?v={ver}", html)
+        html = _cache_bust(html, _asset_version(("dom.js", "data.js", "data.css"), 10))
         return HTMLResponse(content=html, headers={"Cache-Control": "no-cache"})
 
     def _render_graph_page() -> HTMLResponse:
         """The ontology page: the data model's classes and relations, drawn as a graph."""
         html = (static_dir / "cache.html").read_text(encoding="utf-8")
-        ver = hashlib.sha1(b"".join((static_dir / n).read_bytes() for n in ("cache.js", "cache.css"))).hexdigest()[:10]
-        html = re.sub(r"(/static/[\w./-]+\.(?:js|css))(\?v=\w+)?", lambda m: f"{m.group(1)}?v={ver}", html)
+        html = _cache_bust(html, _asset_version(("dom.js", "cache.js", "cache.css"), 10))
         return HTMLResponse(content=html, headers={"Cache-Control": "no-cache"})
 
     @app.get("/ontology", response_class=HTMLResponse)
@@ -170,11 +182,7 @@ if static_dir.exists() and static_dir.is_dir():
         html = (static_dir / "index.html").read_text(encoding="utf-8")
         client_config = json.dumps({"cartoApiKey": settings.carto_api_key}).replace("</", "<\\/")
         html = html.replace("</head>", f"<script>window.APP_CONFIG={client_config};</script>\n</head>", 1)
-        html = re.sub(
-            r'(/static/[^"\']+\.(?:js|css))(\?v=[^"\']*)?',
-            lambda m: f"{m.group(1)}?v={_STATIC_VER}",
-            html,
-        )
+        html = _cache_bust(html, _STATIC_VER)
         return HTMLResponse(content=html, headers={"Cache-Control": "no-store"})
 
 

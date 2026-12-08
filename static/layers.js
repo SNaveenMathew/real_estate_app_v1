@@ -316,6 +316,20 @@ const MapLayers = (() => {
   }
 
   /* ------------------------------------------------------------------ toggling + fetching */
+  function noteLayer(name) {
+    // A layer the user turns on is a preference signal; the request is
+    // best-effort and must never disturb the map.
+    try {
+      const body = { layer: name, on: true };
+      if (typeof getSessionId === 'function') body.session_id = getSessionId();
+      fetch('/api/preferences/layer', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      }).catch(() => {});
+    } catch (_) { /* the map remains usable without the preference beacon */ }
+  }
+
   function toggle(name, isFill) {
     if (name === 'houses') {
       if (S.on.has('houses')) { S.on.delete('houses'); map.removeLayer(clusterGroup); }
@@ -330,6 +344,7 @@ const MapLayers = (() => {
       removeLeaflet(name);
     } else {
       S.on.add(name);
+      noteLayer(name);
       refresh(name);
     }
     render();
@@ -338,7 +353,7 @@ const MapLayers = (() => {
   function setFill(name) {
     if (S.fill && S.fill !== name) removeLeaflet(S.fill);
     S.fill = name;
-    if (name) refresh(name);
+    if (name) { noteLayer(name); refresh(name); }
     render();
   }
 

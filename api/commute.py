@@ -23,6 +23,7 @@ from fastapi import APIRouter, Body, HTTPException
 
 import db.duckdb_store as store
 from services import commute
+from services import preferences as user_preferences
 
 router = APIRouter(prefix="/api/commute", tags=["commute"])
 
@@ -52,6 +53,10 @@ async def put_work(payload: dict = Body(...)):
     except (TypeError, ValueError):
         raise HTTPException(status_code=422, detail="Latitude and longitude must be numbers.")
     commute.set_work(place)
+    try:
+        user_preferences.record_commute(place)
+    except Exception:
+        pass  # the commute setting is saved; preference capture is best-effort
     job = commute.start_refresh("missing")  # every row is stale for a new location, so this computes all of them
     return {"work": place.as_dict(), "job": job}
 
@@ -60,6 +65,10 @@ async def put_work(payload: dict = Body(...)):
 def delete_work():
     store.get_conn()
     commute.clear_work()
+    try:
+        user_preferences.clear_work_fact()
+    except Exception:
+        pass
     return commute.status()
 
 

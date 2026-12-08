@@ -24,6 +24,7 @@
   <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
 
   <link rel="stylesheet" href="/static/style.css?v=5" />
+  <link rel="stylesheet" href="/static/preferences.css?v=1" />
 </head>
 <body>
 
@@ -36,6 +37,7 @@
   <div class="topbar-right">
     <a class="btn-data" href="/data" title="Add your own data and link it to the catalog">🗂️ Data model</a>
     <a class="btn-data" href="/ontology" title="See the data model's concepts, datasets and relations as a graph">🧬 Ontology</a>
+    <button class="btn-data" id="btn-preferences" title="Review what the assistant has learned about your search" aria-haspopup="dialog">✨ Preferences <span class="prefs-count" id="prefs-count" hidden>0</span></button>
     <button class="btn-thinking" id="btn-toggle-thinking" title="Toggle Thinking Process Side Panel" aria-expanded="false">🧠 Thinking</button>
     <button class="btn-general" id="btn-general-chat" title="Open General Chat in the sidebar">💬 General Chat</button>
     <button class="btn-sidebar-toggle" id="btn-toggle-sidebar" title="Toggle House Details Sidebar" aria-expanded="false">📋 House Details</button>
@@ -185,11 +187,40 @@
   </div><!-- /sidebar -->
 </div><!-- /layout -->
 
+<!-- ── User preferences review panel ─────────────────────────────────── -->
+<div class="prefs-overlay" id="prefs-overlay" hidden>
+  <div class="prefs-modal" role="dialog" aria-modal="true" aria-labelledby="prefs-heading">
+    <header class="prefs-header">
+      <div>
+        <div class="prefs-heading" id="prefs-heading">What I've learned</div>
+        <div class="prefs-sub">Patterns from your filters, the data layers you use, the themes you ask about and the homes you save. Suggestions stay suggestions until you confirm one.</div>
+      </div>
+      <button class="prefs-close" id="prefs-close" title="Close preferences" aria-label="Close preferences">✕</button>
+    </header>
+    <nav class="prefs-tabs" aria-label="Preference sections">
+      <button class="prefs-tab active" data-ptab="suggested" type="button">Suggested</button>
+      <button class="prefs-tab" data-ptab="confirmed" type="button">Confirmed</button>
+      <button class="prefs-tab" data-ptab="shortlist" type="button">Shortlist</button>
+      <button class="prefs-tab" data-ptab="profile" type="button">Profile</button>
+      <button class="prefs-tab" data-ptab="dismissed" type="button">Dismissed</button>
+    </nav>
+    <div class="prefs-body" id="prefs-body"></div>
+    <footer class="prefs-footer">
+      <span id="prefs-stats">Loading…</span>
+      <div class="prefs-footer-actions">
+        <button class="prefs-btn" id="prefs-refresh" type="button">Re-scan chats</button>
+        <button class="prefs-btn danger" id="prefs-forget" type="button" title="Forget learned preferences and profile facts; saved homes stay and their shortlist is re-derived">Forget all</button>
+      </div>
+    </footer>
+  </div>
+</div>
+
 
 
 <script src="/static/sanitize.js?v=1"></script>
 <script src="/static/app.js?v=6"></script>
 <script src="/static/commute.js?v=1"></script>
 <script src="/static/layers.js?v=1"></script>
+<script src="/static/preferences.js?v=1"></script>
 </body>
 </html>

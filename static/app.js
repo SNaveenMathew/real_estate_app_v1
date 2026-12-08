@@ -6,6 +6,26 @@ const state = {
   markers: {},            // {house_id: L.Marker}
 };
 
+/* ── Stable browser session id ──────────────────────────────────────────
+   Sent with each chat turn so the server-side session memory and the
+   preference layer can treat one browser's conversation as one session.
+   It is a context key, not an identity or an authorization token. */
+function getSessionId() {
+  try {
+    const key = 'rei_session_id';
+    let id = localStorage.getItem(key);
+    if (!id) {
+      id = (window.crypto && typeof crypto.randomUUID === 'function')
+        ? crypto.randomUUID()
+        : 'sess-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+      localStorage.setItem(key, id);
+    }
+    return id;
+  } catch (_) {
+    return null;
+  }
+}
+
 /* ── Map init ────────────────────────────────────────────────────────── */
 const map = L.map('map', { zoomControl: true }).setView([37.09, -95.71], 5);
 
@@ -700,7 +720,7 @@ async function sendHouseMessage() {
     const resp = await fetch(`/api/house/${state.selectedHouseId}/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ message: msg, history, turn_id: turnId }),
+      body: JSON.stringify({ message: msg, history, turn_id: turnId, session_id: getSessionId() }),
     });
     const data = await resp.json();
     typing.remove();
@@ -784,18 +804,6 @@ function bikeRouteBearing(a, b) {
   return (Math.atan2(y, x) * 180 / Math.PI + 360) % 360;
 }
 
-function makeRouteArrow(latlng, bearing) {
-  return L.marker(latlng, {
-    icon: L.divIcon({
-      className: 'bike-route-arrow',
-      html: `<div style="transform:rotate(${bearing}deg)">➤</div>`,
-      iconSize: [24,24],
-      iconAnchor: [12,12],
-    }),
-    interactive: false,
-  });
-}
-
 function injectBikeChatStyles() {
   if (document.getElementById('bike-route-chat-style')) return;
   const style = document.createElement('style');
@@ -856,12 +864,6 @@ function addBikeEndpointMarkers(mapObj, start, end) {
     }).addTo(mapObj).bindTooltip('Destination', {permanent:false});
   }
   return {a, b};
-}
-
-function crimeColor(intensity) {
-  const x = Math.max(0, Math.min(1, Number(intensity) || 0));
-  const hue = 70 - x * 70; // yellow -> red
-  return `hsl(${hue.toFixed(0)} 85% 55%)`;
 }
 
 function renderBikeCrimeAnalysisInChat(messageEl, analysis) {
@@ -1470,7 +1472,7 @@ async function sendGeneralMessage() {
     const resp = await fetch('/api/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ message: msg, history: state.generalChatHistory, turn_id: turnId }),
+      body: JSON.stringify({ message: msg, history: state.generalChatHistory, turn_id: turnId, session_id: getSessionId() }),
     });
     const data = await resp.json();
     typing.remove();
