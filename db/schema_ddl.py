@@ -546,16 +546,33 @@ def drop_legacy_views(conn: duckdb.DuckDBPyConnection) -> None:
     """Remove views from earlier builds; the architecture is physical-table-only."""
 
 
+def _add_column_if_absent(conn: duckdb.DuckDBPyConnection, table: str, column: str, definition: str) -> None:
+    """Add a migration column only when it is really absent.
+
+    DuckDB 1.5.4's ``ALTER TABLE ... ADD COLUMN IF NOT EXISTS`` rewrites an existing column to its
+    default instead of doing nothing (``is_favorite`` on every reconnect became FALSE, and the
+    ``msa_code`` backfill was erased the same way).  Reading ``table_info`` first keeps the upgrade
+    path while leaving existing values untouched.
+    """
+    try:
+        columns = {str(row[1]).lower() for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+    except Exception:
+        columns = set()
+    if column.lower() in columns:
+        return
+    try:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+    except Exception:
+        pass
+
+
 def create_core_tables(conn: duckdb.DuckDBPyConnection) -> None:
     """Houses, their snapshots and the commute rows derived from them."""
     conn.execute(HOUSES)
     conn.execute(HOUSE_COMMUTE)
     conn.execute(HOUSE_SNAPSHOTS)
     # Upgrading a database created before is_favorite existed: CREATE TABLE IF NOT EXISTS is a no-op there.
-    try:
-        conn.execute("ALTER TABLE houses ADD COLUMN IF NOT EXISTS is_favorite BOOLEAN DEFAULT FALSE")
-    except Exception:
-        pass
+    _add_column_if_absent(conn, "houses", "is_favorite", "BOOLEAN DEFAULT FALSE")
 
 
 def create_geo_tables(conn: duckdb.DuckDBPyConnection) -> None:
@@ -570,10 +587,7 @@ def create_geo_tables(conn: duckdb.DuckDBPyConnection) -> None:
     conn.execute(MARKET_HEAT_INDEX)
     # Same upgrade path for msa_code, which earlier zhvi/market_heat_index tables lack.
     for _tbl in ("zhvi", "market_heat_index"):
-        try:
-            conn.execute(f"ALTER TABLE {_tbl} ADD COLUMN IF NOT EXISTS msa_code VARCHAR")
-        except Exception:
-            pass
+        _add_column_if_absent(conn, _tbl, "msa_code", "VARCHAR")
 
 
 def create_crime_tables(conn: duckdb.DuckDBPyConnection) -> None:
