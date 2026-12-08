@@ -1,5 +1,10 @@
-"""Shared fixtures: every test runs against its own throw-away DuckDB (and therefore its own catalog)."""
+"""Shared fixtures: every test runs against its own throw-away DuckDB (and therefore its own catalog).
 
+The catalog is seeded once per session, then copied per test: seeding a fresh database costs ~5s, while copying
+the ~5 MB file and reloading the catalog costs ~0.1s.
+"""
+
+import shutil
 import sys
 from pathlib import Path
 
@@ -42,26 +47,8 @@ def _cache_off_by_default(monkeypatch):
     yield
 
 
-@pytest.fixture()
-def fresh_db(tmp_path, monkeypatch):
-    """Point the app at an empty DuckDB file; the catalog reseeds itself on connect."""
-    from config import settings
-    import db.duckdb_store as store
-
-    store.close()
-    monkeypatch.setattr(settings, "duckdb_path", tmp_path / "test.duckdb")
-    store.get_conn()
-    import db.schema_catalog as schema
-
-    schema.reload()
-    yield store
-    store.close()
-
-
-@pytest.fixture()
-def reference_data(fresh_db):
+def _insert_reference_rows(conn) -> None:
     """A few houses plus the tract tables they join to (stand-ins for the real redfin/NRI/census data)."""
-    conn = fresh_db.get_conn()
     for h in HOUSES:
         conn.execute(
             "INSERT INTO houses (house_id,address,city,state,zip,tract_fips,lat,lon,status,price) "
@@ -81,10 +68,78 @@ def reference_data(fresh_db):
     conn.execute(
         "INSERT INTO sold_homes (sale_id,address,city,tract_fips,sold_price) VALUES ('S1','123 Main Street','PITTSBURGH','42003040100',300000)"
     )
+
+
+def _install_db(template: Path, tmp_path, monkeypatch):
+    """Copy one session-built database into this test's directory and point the app at it."""
+    from config import settings
+    import db.duckdb_store as store
     import db.schema_catalog as schema
 
+    store.close()
+    target = tmp_path / "test.duckdb"
+    shutil.copyfile(template, target)
+    monkeypatch.setattr(settings, "duckdb_path", target)
+    store.get_conn()
     schema.reload()
-    return conn
+    return store
+
+
+@pytest.fixture(scope="session")
+def _seeded_db(tmp_path_factory):
+    """One catalog-seeded DuckDB per session; every test copies it instead of seeding again."""
+    from config import settings
+    import db.duckdb_store as store
+    import db.schema_catalog as schema
+
+    path = tmp_path_factory.mktemp("seeded-db") / "seeded.duckdb"
+    previous = settings.duckdb_path
+    store.close()
+    settings.duckdb_path = path
+    try:
+        store.get_conn()
+        schema.reload()
+    finally:
+        store.close()
+        settings.duckdb_path = previous
+    return path
+
+
+@pytest.fixture(scope="session")
+def _reference_db(tmp_path_factory, _seeded_db):
+    """The seeded database plus the reference rows, built once per session."""
+    from config import settings
+    import db.duckdb_store as store
+    import db.schema_catalog as schema
+
+    path = tmp_path_factory.mktemp("reference-db") / "reference.duckdb"
+    shutil.copyfile(_seeded_db, path)
+    previous = settings.duckdb_path
+    store.close()
+    settings.duckdb_path = path
+    try:
+        _insert_reference_rows(store.get_conn())
+        schema.reload()
+    finally:
+        store.close()
+        settings.duckdb_path = previous
+    return path
+
+
+@pytest.fixture()
+def fresh_db(tmp_path, monkeypatch, _seeded_db):
+    """Point the app at a private copy of the catalog-seeded database."""
+    store = _install_db(_seeded_db, tmp_path, monkeypatch)
+    yield store
+    store.close()
+
+
+@pytest.fixture()
+def reference_data(tmp_path, monkeypatch, _reference_db):
+    """A private copy of the seeded database plus houses and the tract tables they join to."""
+    store = _install_db(_reference_db, tmp_path, monkeypatch)
+    yield store.get_conn()
+    store.close()
 
 
 def write_blockgroups(tmp_path) -> Path:
