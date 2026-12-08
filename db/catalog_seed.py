@@ -54,6 +54,50 @@ NRI_HAZARD_COLUMNS = {
     "wntw_risks": "Winter Weather",
 }
 
+# Shared shape for the FEMA NRI hazard scores: one tract-level measure per column,
+# averaged within a tract and rolled up to its MSA, then ranked across MSAs.
+_TRACT_TO_MSA_ROLLUP = {
+    "source_grain": "tract",
+    "target_grain": "MSA",
+    "within_group": "AVG",
+    "across_groups": "AVG",
+    "group_key": "census_msa.name",
+}
+
+
+def _tract_hazard_concept(
+    key, column, aliases, label, *, description=None, rank_in_msa=True, rollup_to_msa=True, **extra
+):
+    """One FEMA NRI hazard score at tract grain, optionally rolled up to its MSA.
+
+    ``rank_in_msa=False`` keeps the rank operation ungrouped, and
+    ``rollup_to_msa=False`` omits the rollup spec, grouping and default
+    operation (coastal flooding is declared that way).
+    """
+    rank = RANK_DESC(f"AVG(nri_tracts.{column})", group_by="census_msa.name" if rank_in_msa else None)
+    rollup = {}
+    if rollup_to_msa:
+        rollup = {
+            "rollup_spec": dict(_TRACT_TO_MSA_ROLLUP),
+            "groupings": ("census_msa.name",),
+            "default_operation": "avg",
+        }
+    return _concept(
+        key,
+        ["nri_tracts"],
+        aliases,
+        description or f"FEMA NRI {label} risk score.",
+        columns=(f"nri_tracts.{column}",),
+        operations=(AVG(f"nri_tracts.{column}"), rank),
+        null_policy="exclude NULL",
+        grain="tract",
+        entity_types=("MSA", "tract_fips"),
+        rollup=True,
+        **rollup,
+        **extra,
+    )
+
+
 TABLES = {
     "houses": TableMeta(
         "houses",
@@ -1183,59 +1227,26 @@ SEMANTIC_GLOSSARY = {
         entity_types=("MSA",),
         groupings=("census_msa.name",),
     ),
-    "nri_overall_risk": _concept(
+    "nri_overall_risk": _tract_hazard_concept(
         "nri_overall_risk",
-        ["nri_tracts"],
+        "risk_score",
         ["overall NRI risk", "overall risk", "NRI risk", "composite NRI risk", "composite risk"],
-        "Composite FEMA NRI risk score at tract grain.",
-        columns=("nri_tracts.risk_score",),
-        operations=(AVG("nri_tracts.risk_score"), RANK_DESC("AVG(nri_tracts.risk_score)", group_by="census_msa.name")),
-        null_policy="exclude NULL",
-        grain="tract",
-        entity_types=("MSA", "tract_fips"),
-        rollup=True,
-        rollup_spec={
-            "source_grain": "tract",
-            "target_grain": "MSA",
-            "within_group": "AVG",
-            "across_groups": "AVG",
-            "group_key": "census_msa.name",
-        },
-        groupings=("census_msa.name",),
-        default_operation="avg",
+        "overall",
+        description="Composite FEMA NRI risk score at tract grain.",
     ),
-    "nri_riverine_flood": _concept(
+    "nri_riverine_flood": _tract_hazard_concept(
         "nri_riverine_flood",
-        ["nri_tracts"],
+        "rfld_risks",
         ["riverine flood risk", "riverine flooding", "flood risk", "flooding risk", "river flood", "riverine flood"],
-        "FEMA NRI riverine flooding risk score.",
-        columns=("nri_tracts.rfld_risks",),
-        operations=(AVG("nri_tracts.rfld_risks"), RANK_DESC("AVG(nri_tracts.rfld_risks)", group_by="census_msa.name")),
-        null_policy="exclude NULL",
-        grain="tract",
-        entity_types=("MSA", "tract_fips"),
-        rollup=True,
-        rollup_spec={
-            "source_grain": "tract",
-            "target_grain": "MSA",
-            "within_group": "AVG",
-            "across_groups": "AVG",
-            "group_key": "census_msa.name",
-        },
-        groupings=("census_msa.name",),
-        default_operation="avg",
+        "riverine flooding",
     ),
-    "nri_coastal_flood": _concept(
+    "nri_coastal_flood": _tract_hazard_concept(
         "nri_coastal_flood",
-        ["nri_tracts"],
+        "cfld_risks",
         ["coastal flood risk", "coastal flooding", "coastal flood"],
-        "FEMA NRI coastal flooding risk score.",
-        columns=("nri_tracts.cfld_risks",),
-        operations=(AVG("nri_tracts.cfld_risks"), RANK_DESC("AVG(nri_tracts.cfld_risks)")),
-        null_policy="exclude NULL",
-        grain="tract",
-        entity_types=("MSA", "tract_fips"),
-        rollup=True,
+        "coastal flooding",
+        rank_in_msa=False,
+        rollup_to_msa=False,
     ),
 }
 
@@ -1248,27 +1259,7 @@ for col, label in NRI_HAZARD_COLUMNS.items():
     if col == "wfir_risks":
         aliases += ["wildfire", "wildfires"]
     key = "nri_" + col[:-6] + "_risk"
-    SEMANTIC_GLOSSARY[key] = _concept(
-        key,
-        ["nri_tracts"],
-        aliases,
-        f"FEMA NRI {label} risk score.",
-        columns=(f"nri_tracts.{col}",),
-        operations=(AVG(f"nri_tracts.{col}"), RANK_DESC(f"AVG(nri_tracts.{col})", group_by="census_msa.name")),
-        null_policy="exclude NULL",
-        grain="tract",
-        entity_types=("MSA", "tract_fips"),
-        rollup=True,
-        rollup_spec={
-            "source_grain": "tract",
-            "target_grain": "MSA",
-            "within_group": "AVG",
-            "across_groups": "AVG",
-            "group_key": "census_msa.name",
-        },
-        groupings=("census_msa.name",),
-        default_operation="avg",
-    )
+    SEMANTIC_GLOSSARY[key] = _tract_hazard_concept(key, col, aliases, label)
 
 SEMANTIC_GLOSSARY.update(
     {
