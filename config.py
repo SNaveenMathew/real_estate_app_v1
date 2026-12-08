@@ -111,7 +111,7 @@ class Settings(BaseSettings):
     presentation_chart_max_points_hinted: int = 100
     presentation_map_max_points: int = 300
 
-    # ── Cache (services/cache.py; the Cache page at /cache) ─────────────────
+    # ── Cache (services/cache.py) ────────────────────────────────────────────
     # Most datasets here change rarely, and the same prompt, question or CTE keeps recurring across
     # General Chat and House Chat.  Three caches share one DuckDB-backed store, all keyed on a data
     # fingerprint so a reloaded dataset can never be answered from stale rows:

@@ -223,63 +223,8 @@ def test_a_question_the_planner_could_not_place_is_not_cached(reference_data):
 
 
 # ---------------------------------------------------------------------------
-# Cache page: graph model + HTTP API
+# /cache page URL
 # ---------------------------------------------------------------------------
-
-
-def test_the_graph_shows_catalog_abstractions_and_their_connections(reference_data):
-    import db.schema_catalog as schema
-    from agents.query_planner import build_query_plan
-
-    concept = schema.describe_catalog()["concepts"][0]
-    plan = build_query_plan("What is the average walk score?")
-    cache.store_semantic(
-        "query_database",
-        "What is the average walk score?",
-        cache.semantic_signature(plan),
-        "[RESULT]\n62.5",
-        meta={"concepts": [concept["key"]], "tables": ["houses"], "operation": "avg"},
-    )
-
-    model = cache.graph()
-
-    concepts = {c["key"]: c for c in model["abstractions"]}
-    assert concept["key"] in concepts  # abstractions come from the live catalog ...
-    assert concepts[concept["key"]]["questions"] == 1  # ... and show whether they have been reused
-    assert any(q["request_text"] == "What is the average walk score?" for q in model["questions"])
-    assert any(t["label"] == "houses" for t in model["tables"])
-    assert {e["kind"] for e in model["edges"]} == {"asks", "reads"}
-
-
-def test_the_cache_api_serves_stats_graph_entries_and_clear(reference_data):
-    import main
-
-    client = TestClient(main.app)
-    from agents.query_planner import build_query_plan
-
-    plan = build_query_plan("What is the average walk score?")
-    cache.store_semantic(
-        "query_database",
-        "What is the average walk score?",
-        cache.semantic_signature(plan),
-        "[RESULT]\n62.5",
-        meta={"concepts": plan.semantic_keys, "tables": plan.required_tables},
-    )
-
-    stats = client.get("/api/cache").json()
-    assert stats["enabled"] is True and stats["semantic"]["entries"] == 1
-
-    graph = client.get("/api/cache/graph").json()
-    assert graph["abstractions"] and graph["questions"]
-
-    listed = client.get("/api/cache/entries", params={"kind": "semantic"}).json()["entries"]
-    assert listed and listed[0]["request_text"] == "What is the average walk score?"
-
-    entry = client.get(f"/api/cache/entry/{listed[0]['cache_key']}").json()
-    assert entry["response"] == "[RESULT]\n62.5"
-
-    assert client.post("/api/cache/clear", json={}).json()["ok"] is True
-    assert client.get("/api/cache").json()["total_entries"] == 0
 
 
 def test_the_cache_page_url_is_served(reference_data):

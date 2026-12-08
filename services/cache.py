@@ -41,14 +41,8 @@ time-only: every entry stores ``data_version``, a fingerprint of the catalog ver
 epoch (bumped by ``invalidate()``) and the exact row count of every non-cache table.  A hit is only
 served when the fingerprint is unchanged.  Row counts catch the realistic changes (a dataset
 reloaded, rows added or replaced, a catalog edit); they would not catch an in-place update that
-preserved a table's row count, which is why entries also expire on ``cache_ttl_s`` and the Cache
-page has a Clear button.
-
-``graph()`` below still serves the reuse view at ``/api/cache/graph``: abstractions (the live
-catalog's semantic concepts — walkability, transit connectivity, and whatever else the catalog
-holds), the cached questions routed to them, and the tables/CTEs those questions read.  The page at
-``/cache`` now draws the ontology instead (``db/ontology.py``, mounted at ``/api/ontology``), because
-the connectedness it has to show is the data model's, not the cache's.
+preserved a table's row count, which is why entries also expire on ``cache_ttl_s`` and
+``invalidate()`` remains available to operators.
 """
 
 from __future__ import annotations
@@ -75,7 +69,7 @@ _DDL = [
         kind           VARCHAR,          -- 'prompt' | 'semantic'
         scope          VARCHAR,          -- model role, or the tool a semantic entry came from
         signature      VARCHAR,          -- planner signature (semantic entries only)
-        label          VARCHAR,          -- short human label shown on the Cache page
+        label          VARCHAR,          -- short human label for this entry
         request_text   VARCHAR,          -- the question / prompt, for matching and display
         response       VARCHAR,          -- the cached completion / answer payload
         meta_json      VARCHAR,
@@ -332,7 +326,7 @@ def prompt_key(scope: str, client: Any, messages: Iterable[Any]) -> Optional[str
 
 
 def prompt_label(messages: Iterable[Any]) -> str:
-    """The last human message, trimmed — enough for the Cache page to identify the call."""
+    """The last human message, trimmed — enough to identify the call."""
     label = ""
     for message in messages or []:
         role = getattr(message, "type", None) or getattr(message, "role", None) or ""
@@ -695,7 +689,7 @@ def invalidate(kind: Optional[str] = None) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# Reading the cache (stats + the Cache page's graph model)
+# Reading the cache (stats)
 # ---------------------------------------------------------------------------
 
 
@@ -712,7 +706,7 @@ def _totals(conn, table: str, where: str = "", params: Iterable[Any] = ()) -> di
 
 
 def stats() -> dict:
-    """Counters for the Cache page header and the health endpoint.  Never raises."""
+    """Counters used by the evaluation harness (`run_eval.py`) and ad-hoc inspection.  Never raises."""
     out = {"enabled": enabled(), "data_version": "", "prompt": {}, "semantic": {}, "sql": {}, "total_entries": 0}
     if not _conn_ready():
         return out
@@ -732,335 +726,4 @@ def stats() -> dict:
         "semantic": float(getattr(settings, "cache_semantic_threshold", 0.85) or 0.85),
         "ttl_s": _ttl_s(),
     }
-    return out
-
-
-def entries(kind: Optional[str] = None, limit: int = 300, query: str = "") -> list[dict]:
-    """Raw cache rows for the inspector / API.  Cached answers are data, rendered as text only."""
-    if not _conn_ready():
-        return []
-    conn = _conn()
-    limit = max(1, min(int(limit or 300), 2000))
-    q = str(query or "").strip().lower()
-    out: list[dict] = []
-    try:
-        if kind != "sql":
-            params: list[Any] = []
-            where = []
-            if kind in ("prompt", "semantic"):
-                where.append("kind = ?")
-                params.append(kind)
-            if q:
-                where.append("lower(COALESCE(request_text, '') || ' ' || COALESCE(label, '')) LIKE ?")
-                params.append(f"%{q}%")
-            clause = f" WHERE {' AND '.join(where)}" if where else ""
-            params.append(limit)
-            for row in conn.execute(
-                f"""SELECT cache_key, kind, scope, signature, label, request_text, meta_json,
-                           data_version, hits, created_at, last_hit_at,
-                           LENGTH(response) AS response_len
-                    FROM cache_entries{clause}
-                    ORDER BY COALESCE(last_hit_at, created_at) DESC LIMIT ?""",
-                params,
-            ).fetchall():
-                out.append(
-                    {
-                        "cache_key": row[0],
-                        "kind": row[1],
-                        "scope": row[2],
-                        "signature": row[3],
-                        "label": row[4],
-                        "request_text": row[5],
-                        "meta": _loads(row[6], {}),
-                        "data_version": row[7],
-                        "hits": int(row[8] or 0),
-                        "created_at": _iso(row[9]),
-                        "last_hit_at": _iso(row[10]),
-                        "response_length": int(row[11] or 0),
-                    }
-                )
-        if kind in (None, "sql"):
-            params = [limit]
-            clause = ""
-            if q:
-                clause = " WHERE lower(COALESCE(request_text, '') || ' ' || COALESCE(sql_text, '')) LIKE ?"
-                params = [f"%{q}%", limit]
-            for row in conn.execute(
-                f"""SELECT sql_hash, sql_text, request_text, row_count, truncated, tables_json,
-                           data_version, hits, created_at, last_hit_at
-                    FROM cache_sql_results{clause}
-                    ORDER BY COALESCE(last_hit_at, created_at) DESC LIMIT ?""",
-                params,
-            ).fetchall():
-                out.append(
-                    {
-                        "cache_key": row[0],
-                        "kind": "sql",
-                        "scope": "sql",
-                        "signature": "",
-                        "label": (row[2] or row[1] or "")[:300],
-                        "request_text": row[2] or "",
-                        "sql": row[1],
-                        "meta": {
-                            "tables": _loads(row[5], []),
-                            "row_count": int(row[3] or 0),
-                            "truncated": bool(row[4]),
-                        },
-                        "data_version": row[6],
-                        "hits": int(row[7] or 0),
-                        "created_at": _iso(row[8]),
-                        "last_hit_at": _iso(row[9]),
-                        "response_length": int(row[3] or 0),
-                    }
-                )
-    except Exception as exc:
-        logger.debug("cache: entries query failed (%s)", exc)
-        return []
-    return out
-
-
-def get_entry(cache_key: str) -> Optional[dict]:
-    """One stored entry in full, for the page's inspector.  ``None`` when it is gone."""
-    if not cache_key or not _conn_ready():
-        return None
-    conn = _conn()
-    try:
-        row = conn.execute(
-            """SELECT cache_key, kind, scope, label, request_text, response, meta_json,
-                      data_version, hits, created_at, last_hit_at
-               FROM cache_entries WHERE cache_key = ?""",
-            [cache_key],
-        ).fetchone()
-        if row is not None:
-            return {
-                "cache_key": row[0],
-                "kind": row[1],
-                "scope": row[2],
-                "label": row[3],
-                "request_text": row[4] or "",
-                "response": row[5] or "",
-                "meta": _loads(row[6], {}),
-                "data_version": row[7],
-                "hits": int(row[8] or 0),
-                "created_at": _iso(row[9]),
-                "last_hit_at": _iso(row[10]),
-            }
-        row = conn.execute(
-            """SELECT sql_hash, sql_text, request_text, row_count, truncated, tables_json,
-                      data_version, hits, created_at, last_hit_at
-               FROM cache_sql_results WHERE sql_hash = ?""",
-            [cache_key],
-        ).fetchone()
-        if row is None:
-            return None
-        return {
-            "cache_key": row[0],
-            "kind": "sql",
-            "scope": "sql",
-            "label": (row[2] or "")[:300],
-            "request_text": row[2] or "",
-            "sql": row[1] or "",
-            "response": "",
-            "meta": {"tables": _loads(row[5], []), "row_count": int(row[3] or 0), "truncated": bool(row[4])},
-            "data_version": row[6],
-            "hits": int(row[7] or 0),
-            "created_at": _iso(row[8]),
-            "last_hit_at": _iso(row[9]),
-        }
-    except Exception as exc:
-        logger.debug("cache: reading one entry failed (%s)", exc)
-        return None
-
-
-def _loads(text: Any, default: Any) -> Any:
-    if not text:
-        return default
-    try:
-        return json.loads(text)
-    except Exception:
-        return default
-
-
-def _concept_label(concept: dict) -> str:
-    aliases = concept.get("aliases") or []
-    if aliases:
-        return str(aliases[0])
-    key = str(concept.get("key") or "")
-    return key.replace("_", " ")
-
-
-def graph(include_empty: bool = True) -> dict:
-    """The Cache page's node/edge model.
-
-    Level 1 **abstractions** come from the live catalog's semantic concepts, so "walkability",
-    "transit connectivity" and anything else the catalog (or a dataset you upload) declares are the
-    vocabulary the graph is drawn in — not a hardcoded list.  Level 2 is the cached questions that
-    the planner attributed to those concepts.  Level 3 is the tables/CTEs those questions read.
-    """
-    out: dict = {
-        "stats": stats(),
-        "abstractions": [],
-        "questions": [],
-        "tables": [],
-        "roles": [],
-        "edges": [],
-        "domains": [],
-    }
-    if not _conn_ready():
-        return out
-    conn = _conn()
-
-    catalog = {"tables": [], "concepts": [], "domains": []}
-    try:
-        import db.schema_catalog as schema_catalog
-
-        catalog = schema_catalog.describe_catalog()
-    except Exception as exc:
-        logger.debug("cache: catalog unavailable for the graph (%s)", exc)
-
-    table_meta = {t["name"]: t for t in catalog.get("tables", [])}
-    out["domains"] = catalog.get("domains", [])
-
-    # ── cached rows ────────────────────────────────────────────────────────
-    semantic_rows: list[dict] = []
-    prompt_rows: list[dict] = []
-    try:
-        for row in conn.execute(
-            """SELECT cache_key, kind, scope, label, request_text, meta_json, hits, created_at,
-                      LENGTH(response) AS response_len
-               FROM cache_entries ORDER BY COALESCE(last_hit_at, created_at) DESC LIMIT 1000"""
-        ).fetchall():
-            item = {
-                "cache_key": row[0],
-                "scope": row[2],
-                "label": row[3] or "",
-                "request_text": row[4] or "",
-                "meta": _loads(row[5], {}),
-                "hits": int(row[6] or 0),
-                "created_at": _iso(row[7]),
-                "response_length": int(row[8] or 0),
-            }
-            (prompt_rows if row[1] == "prompt" else semantic_rows).append(item)
-    except Exception as exc:
-        logger.debug("cache: graph rows unavailable (%s)", exc)
-
-    # ── abstraction nodes (every catalog concept, cached or not) ───────────
-    concepts = catalog.get("concepts", [])
-    concept_ids = set()
-    for concept in concepts:
-        key = str(concept.get("key") or "")
-        if not key:
-            continue
-        tables = [t for t in (concept.get("tables") or []) if t in table_meta] or list(concept.get("tables") or [])
-        domain = (table_meta.get(tables[0], {}).get("domain") if tables else None) or "other"
-        node = {
-            "id": f"c:{key}",
-            "kind": "concept",
-            "key": key,
-            "label": _concept_label(concept),
-            "description": concept.get("description", ""),
-            "domain": domain,
-            "tables": tables,
-            "origin": concept.get("origin", "builtin"),
-            "questions": 0,
-            "hits": 0,
-        }
-        out["abstractions"].append(node)
-        concept_ids.add(key)
-
-    for row in semantic_rows:
-        # A concept the catalog no longer knows (retired dataset) is dropped from the links but the
-        # cached question stays visible, so nothing silently disappears from the picture.
-        row["concepts"] = [k for k in (row["meta"].get("concepts") or []) if k in concept_ids]
-
-    # ── question nodes ────────────────────────────────────────────────────
-    for row in semantic_rows:
-        node = {
-            "id": f"q:{row['cache_key']}",
-            "kind": "question",
-            "label": row["label"] or row["request_text"],
-            "request_text": row["request_text"],
-            "concepts": row["concepts"],
-            "tables": [t for t in (row["meta"].get("tables") or [])],
-            "operation": row["meta"].get("operation", ""),
-            "hits": row["hits"],
-            "created_at": row["created_at"],
-            "cache_key": row["cache_key"],
-            "scope": row["scope"],
-        }
-        out["questions"].append(node)
-
-    # ── table nodes ───────────────────────────────────────────────────────
-    used_tables: dict[str, dict] = {}
-    for node in out["questions"]:
-        for name in node["tables"]:
-            if not _BASE_TABLE.match(name):
-                continue
-            used_tables.setdefault(
-                name,
-                {
-                    "id": f"t:{name}",
-                    "kind": "table",
-                    "label": name,
-                    "domain": table_meta.get(name, {}).get("domain", "other"),
-                    "rows": table_meta.get(name, {}).get("rows"),
-                    "questions": 0,
-                    "hits": 0,
-                },
-            )
-            used_tables[name]["questions"] += 1
-            used_tables[name]["hits"] += node["hits"]
-    out["tables"] = sorted(used_tables.values(), key=lambda t: (t["domain"], t["label"]))
-
-    # ── edges + rollups ───────────────────────────────────────────────────
-    edges: list[dict] = []
-    abstraction_by_id = {a["id"]: a for a in out["abstractions"]}
-    for node in out["questions"]:
-        for key in node["concepts"]:
-            target = abstraction_by_id.get(f"c:{key}")
-            if target:
-                edges.append({"source": target["id"], "target": node["id"], "kind": "asks"})
-                target["questions"] += 1
-                target["hits"] += node["hits"]
-        for name in node["tables"]:
-            if name in used_tables:
-                edges.append({"source": node["id"], "target": f"t:{name}", "kind": "reads"})
-    out["edges"] = edges
-
-    # An abstraction that no cached question reaches is still shown (that is the point of the page:
-    # what the assistant can reason about, and what it has actually reused), unless asked to hide it.
-    if not include_empty:
-        out["abstractions"] = [a for a in out["abstractions"] if a["questions"]]
-
-    # ── prompt-cache family: roles -> calls ───────────────────────────────
-    roles: dict[str, dict] = {}
-    for row in prompt_rows:
-        node = roles.setdefault(
-            row["scope"] or "model",
-            {
-                "id": f"r:{row['scope'] or 'model'}",
-                "kind": "role",
-                "label": row["scope"] or "model",
-                "calls": 0,
-                "hits": 0,
-            },
-        )
-        node["calls"] += 1
-        node["hits"] += row["hits"]
-    out["roles"] = sorted(roles.values(), key=lambda r: -r["calls"])
-    out["prompt_calls"] = [
-        {
-            "id": f"p:{r['cache_key']}",
-            "kind": "prompt",
-            "label": r["label"],
-            "role": r["scope"],
-            "hits": r["hits"],
-            "created_at": r["created_at"],
-            "cache_key": r["cache_key"],
-            "response_length": r["response_length"],
-        }
-        for r in prompt_rows
-    ]
-    for call in out["prompt_calls"]:
-        edges.append({"source": f"r:{call['role']}", "target": call["id"], "kind": "made"})
     return out
