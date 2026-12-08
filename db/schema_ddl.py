@@ -622,7 +622,7 @@ def create_sales_tables(conn: duckdb.DuckDBPyConnection) -> None:
 
 
 def create_app_tables(conn: duckdb.DuckDBPyConnection) -> None:
-    """Bookkeeping tables: the Data page's refresh log, app settings, the catalog, the result cache and chat memory."""
+    """Bookkeeping tables: refresh log, app settings, catalog, criterion vocabulary, result cache and chat memory."""
     conn.execute(DATA_SOURCE_LOG)
     conn.execute(APP_SETTINGS)
     # app_settings gained value_json in an earlier build; keep the migration with the table it migrates.
@@ -635,11 +635,17 @@ def create_app_tables(conn: duckdb.DuckDBPyConnection) -> None:
     except Exception:
         pass
 
-    # The catalog, its seed, the result cache and chat memory own their own tables (and their own migrations).
-    from db import catalog_store
+    # The catalog, its seed, the criterion vocabulary, the result cache and chat memory own their
+    # own tables (and their own migrations).
+    from db import catalog_store, criteria, user_memory
 
     catalog_store.ensure_tables(conn)
     catalog_store.sync_seed(conn)
+
+    criteria.ensure_tables(conn)
+    criteria.sync_seed(conn)
+
+    user_memory.ensure_tables(conn)
 
     from services import cache as result_cache
 
