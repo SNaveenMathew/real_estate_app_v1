@@ -92,6 +92,13 @@ def test_commute_constants_match_sql(fixture_conn):
     )
 
 
+def test_saved_home_constant_matches_sql_and_routes_to_houses(fixture_conn):
+    from agents.query_planner import build_query_plan
+
+    assert scalar(fixture_conn, "SELECT COUNT(*) FROM houses WHERE is_favorite") == fixtures.TOTAL_HOUSE_COUNT
+    assert "houses" in build_query_plan(get_example("favorite_house_count").question).required_tables
+
+
 @pytest.mark.parametrize(
     "example_id, table",
     [

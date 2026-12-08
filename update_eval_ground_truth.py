@@ -348,7 +348,7 @@ def patch_golden(text: str, truth: dict, house_agent_only: bool = False) -> str:
     The golden set has grown beyond the original 14 examples, so patching is
     deliberately AST-based rather than regex-based.  This avoids stopping at
     commas/brackets inside list literals and prevents corruption of nested
-    GoldenExample(...) expressions or multi-line rubrics.
+    row dict(...) expressions or multi-line rubrics.
     """
 
     tree = ast.parse(text, filename=str(GOLDEN_PATH))
@@ -365,35 +365,48 @@ def patch_golden(text: str, truth: dict, house_agent_only: bool = False) -> str:
     def abs_offset(lineno: int, col: int) -> int:
         return offsets[lineno - 1] + col
 
+    rows_assignment = next(
+        (
+            node
+            for node in tree.body
+            if (
+                isinstance(node, ast.AnnAssign)
+                and isinstance(node.target, ast.Name)
+                and node.target.id == "_GOLDEN_ROWS"
+                and isinstance(node.value, ast.List)
+            )
+            or (
+                isinstance(node, ast.Assign)
+                and any(isinstance(target, ast.Name) and target.id == "_GOLDEN_ROWS" for target in node.targets)
+                and isinstance(node.value, ast.List)
+            )
+        ),
+        None,
+    )
+    if rows_assignment is None:
+        raise RuntimeError("Could not find the _GOLDEN_ROWS list")
+
     examples: dict[str, ast.Call] = {}
     example_agents: dict[str, str] = {}
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
-            continue
-        func_name = getattr(node.func, "id", None)
-        if func_name != "GoldenExample":
-            continue
-        example_id = None
-        for kw in node.keywords:
-            if kw.arg == "id" and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str):
-                example_id = kw.value.value
-                break
-        if example_id:
-            examples[example_id] = node
-            agent = next((kw.value for kw in node.keywords if kw.arg == "agent"), None)
-            if isinstance(agent, ast.Constant) and isinstance(agent.value, str):
-                example_agents[example_id] = agent.value
-
-    def replace_keyword_value(source: str, example_id: str, keyword: str, value_text: str) -> str:
-        node = examples.get(example_id)
-        if node is None:
-            raise RuntimeError(f"Example {example_id} not found")
-        target = next((kw.value for kw in node.keywords if kw.arg == keyword), None)
-        if target is None:
-            raise RuntimeError(f"Example {example_id} has no {keyword}= field")
-        start = abs_offset(target.lineno, target.col_offset)
-        end = abs_offset(target.end_lineno, target.end_col_offset)
-        return source[:start] + value_text + source[end:]
+    for element in rows_assignment.value.elts:
+        if not isinstance(element, ast.Call) or getattr(element.func, "id", None) != "dict":
+            raise RuntimeError("_GOLDEN_ROWS contains a non-dict row")
+        example_id = next(
+            (
+                kw.value.value
+                for kw in element.keywords
+                if kw.arg == "id" and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str)
+            ),
+            None,
+        )
+        if not example_id:
+            raise RuntimeError("_GOLDEN_ROWS contains a row without a literal id")
+        if example_id in examples:
+            raise RuntimeError(f"Duplicate example id {example_id!r} in _GOLDEN_ROWS")
+        examples[example_id] = element
+        agent = next((kw.value for kw in element.keywords if kw.arg == "agent"), None)
+        if isinstance(agent, ast.Constant) and isinstance(agent.value, str):
+            example_agents[example_id] = agent.value
 
     replacements = [
         ("cities_with_houses", "expected", py_literal(truth["cities_with_houses"])),
@@ -411,6 +424,9 @@ def patch_golden(text: str, truth: dict, house_agent_only: bool = False) -> str:
         ("miami_house_walk_score", "expected", py_literal([truth["miami_house_walk_score"]])),
         ("pittsburgh_house_nri_score", "expected", py_literal([truth["pittsburgh_house_nri_score"]])),
     ]
+    missing = [example_id for example_id, _, _ in replacements if example_id not in examples]
+    if missing:
+        raise RuntimeError(f"Example {missing[0]} not found in _GOLDEN_ROWS")
     if house_agent_only:
         replacements = [item for item in replacements if example_agents.get(item[0]) == "house"]
 

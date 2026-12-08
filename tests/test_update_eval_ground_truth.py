@@ -80,3 +80,36 @@ def test_the_checked_in_golden_set_is_a_fixed_point_of_the_updater(updater, trut
     text = GOLDEN.read_text(encoding="utf-8")
     patched = updater.patch_golden(text, truth)
     assert patched == text, "eval/golden_set.py is stale against eval/fixtures.py; run the updater"
+
+
+def test_patch_golden_only_touches_rows_inside_the_table(updater, truth):
+    modified = dict(truth)
+    modified["pittsburgh_house_count"] = 12345
+    decoy = '\nDECOY = dict(id="pittsburgh_house_count", expected=[999])\n'
+    text = GOLDEN.read_text(encoding="utf-8") + decoy
+    patched = updater.patch_golden(text, modified)
+    assert decoy in patched  # a dict(...) outside _GOLDEN_ROWS is not a golden row
+    assert "expected=[12345]" in patched  # the real row was updated
+
+
+def test_patch_golden_fails_when_an_expected_id_is_missing(updater, truth):
+    text = GOLDEN.read_text(encoding="utf-8").replace(
+        'id="pittsburgh_house_count"', 'id="pittsburgh_house_count_renamed"', 1
+    )
+    with pytest.raises(RuntimeError, match="pittsburgh_house_count"):
+        updater.patch_golden(text, truth)
+
+
+def test_patch_golden_rejects_duplicate_ids(updater, truth):
+    marker = "_GOLDEN_ROWS: list[dict] = [\n"
+    duplicate = (
+        '    dict(id="pittsburgh_house_count", agent="general", question="q", expected=[1], value_type="number"),\n'
+    )
+    text = GOLDEN.read_text(encoding="utf-8").replace(marker, marker + duplicate, 1)
+    with pytest.raises(RuntimeError, match="Duplicate example id"):
+        updater.patch_golden(text, truth)
+
+
+def test_patch_golden_requires_the_row_table(updater, truth):
+    with pytest.raises(RuntimeError, match="_GOLDEN_ROWS"):
+        updater.patch_golden("X = 1\n", truth)
