@@ -34,8 +34,10 @@ for _stream in (sys.stdout, sys.stderr):
 from config import settings
 from eval.fixtures import build_fixture
 from eval.golden_set import GOLDEN_SET, GoldenExample, get_example
+from eval.holistic_set import get_case as get_holistic_case, suite_summary
 from eval.scoring import ScoreResult, score_structured
 from eval.judge import LLMJudge, MockJudge
+from eval.trace_metrics import aggregate_trace_metrics, analyze_trace_file, evaluate_path, summarize_paths
 
 
 def _git_sha() -> str:
@@ -114,6 +116,28 @@ def _export_example_trace(
         return str(trace_path), _sha256_file(trace_path), span_count, None
     except Exception as exc:
         return None, None, 0, str(exc)
+
+
+def _generation_trace_analysis(example: GoldenExample, gen: dict) -> dict:
+    """Attach trace metrics and the case's path verdict to one generation record.
+
+    Reuses metrics already captured by ``generate_example`` and otherwise
+    re-analyzes the saved trace, which is what makes ``--phase judge`` able to
+    add path evidence to a run generated earlier.
+    """
+    case = get_holistic_case(example.id)
+    metrics = gen.get("trace_metrics")
+    if not isinstance(metrics, dict) or "trace_available" not in metrics:
+        metrics = analyze_trace_file(gen.get("trace_file"))
+    path = evaluate_path(metrics, case.path)
+    metrics["path_efficiency"] = path.get("efficiency")
+    return {
+        "trace_metrics": metrics,
+        "path": path,
+        "evaluator": case.evaluator,
+        "capability": case.capability,
+        "behaviors": list(case.behaviors),
+    }
 
 
 def generate_example(example: GoldenExample, mock: bool, *, traces_dir: Path | None = None) -> dict:
@@ -235,10 +259,16 @@ def generate_example(example: GoldenExample, mock: bool, *, traces_dir: Path | N
             },
         )
 
+    analysis = _generation_trace_analysis(example, {"trace_file": trace_file})
     return {
         "id": example.id,
         "agent": example.agent,
         "answer_type": example.answer_type,
+        "evaluator": analysis["evaluator"],
+        "capability": analysis["capability"],
+        "behaviors": analysis["behaviors"],
+        "trace_metrics": analysis["trace_metrics"],
+        "path": analysis["path"],
         "tags": list(example.tags),
         "question": example.question,
         "reply": reply,
@@ -302,6 +332,7 @@ def score_generation(example: GoldenExample, gen: dict, judge) -> ScoreResult:
     if ended_with_question and example.expect_clarification and not scripted_used and not gen.get("error"):
         result = ScoreResult(example.id, "PASS", "assert_equal", "asked the expected clarifying question", reply)
 
+    analysis = _generation_trace_analysis(example, gen)
     result.extra.update(
         {
             "clarification_rounds": scripted_used,
@@ -311,6 +342,11 @@ def score_generation(example: GoldenExample, gen: dict, judge) -> ScoreResult:
             "answer_status": gen.get("answer_status"),
             "token_usage": gen.get("token_usage") or {},
             "latency_s": gen.get("latency_s", 0.0),
+            "trace_metrics": analysis["trace_metrics"],
+            "path": analysis["path"],
+            "evaluator": analysis["evaluator"],
+            "capability": analysis["capability"],
+            "behaviors": analysis["behaviors"],
         }
     )
     for k in ("trace_id", "trace_url", "trace_file", "trace_sha256", "trace_export_error"):
@@ -414,12 +450,21 @@ def _write_manifest(
     run_dir.mkdir(parents=True, exist_ok=True)
     result_by_id = {ex.id: r for ex, r in (results or [])}
     entries: dict[str, dict] = {}
+    trace_items: list[dict | None] = []
+    path_items: list[dict | None] = []
     for g in generations:
         ex_id = g["id"]
         res = result_by_id.get(ex_id)
+        trace_items.append(
+            (res.extra.get("trace_metrics") if res is not None else g.get("trace_metrics"))
+        )
+        path_items.append((res.extra.get("path") if res is not None else g.get("path")))
         entry = {
             "agent": g.get("agent"),
             "answer_type": g.get("answer_type"),
+            "evaluator": g.get("evaluator"),
+            "capability": g.get("capability"),
+            "behaviors": g.get("behaviors") or [],
             "answer_status": g.get("answer_status"),
             "latency_s": g.get("latency_s", 0.0),
             "trace_id": g.get("trace_id"),
@@ -427,11 +472,16 @@ def _write_manifest(
             "trace_sha256": g.get("trace_sha256"),
             "span_count": g.get("span_count", 0),
             "token_usage": g.get("token_usage") or {},
+            "trace_metrics": g.get("trace_metrics"),
+            "path": g.get("path"),
         }
         if res is not None:
             entry["verdict"] = res.verdict
             entry["method"] = res.method
             entry["reason"] = res.reason
+            for key in ("evaluator", "capability", "behaviors", "trace_metrics", "path"):
+                if res.extra.get(key) is not None:
+                    entry[key] = res.extra[key]
         entries[ex_id] = entry
 
     manifest = {
@@ -446,7 +496,10 @@ def _write_manifest(
         "fixture_path": meta.get("fixture_path"),
         "fixture_sha256": meta.get("fixture_sha256"),
         "complete_coverage": meta.get("complete_coverage"),
+        "holistic_suite": meta.get("holistic_suite"),
         "token_usage_totals": _aggregate_token_usage(generations),
+        "trace_metrics_totals": aggregate_trace_metrics(trace_items),
+        "path_metrics": summarize_paths(path_items),
         "entries": entries,
     }
     manifest_path = run_dir / "manifest.json"
@@ -573,7 +626,12 @@ def main():
 
     if args.list:
         for e in examples:
-            print(f"  {e.id:<40s} [{e.agent}] [{e.answer_type}] tags={list(e.tags)}")
+            case = get_holistic_case(e.id)
+            path = "path" if case.path is not None else "no-path"
+            print(
+                f"  {e.id:<40s} [{e.agent}] [{case.evaluator}] [{case.capability}] "
+                f"[{path}] tags={list(e.tags)}"
+            )
         return
 
     filtered = bool(args.ids or args.tags or args.skip_house_agent or args.house_agent_only)
@@ -625,6 +683,7 @@ def main():
             "fixture_path": prior_manifest.get("fixture_path"),
             "fixture_sha256": prior_manifest.get("fixture_sha256"),
             "token_usage_totals": _aggregate_token_usage(generations),
+            "holistic_suite": suite_summary(),
             "mock": args.mock,
         }
         results: list[tuple[GoldenExample, ScoreResult]] = []
@@ -700,6 +759,7 @@ def main():
         "judge_independent": bool(judge_model and not args.mock and judge_model != settings.llama_server_model),
         "fixture_path": str(settings.eval_fixture_duckdb_path),
         "fixture_sha256": fixture_sha,
+        "holistic_suite": suite_summary(),
         "mock": args.mock,
         "repeat": args.repeat,
     }
@@ -871,6 +931,25 @@ def _print_summary(results: list[tuple[GoldenExample, ScoreResult]], *, multi_tr
         for tag, (p, t) in sorted(by_tag.items()):
             print(f"  {tag:<12s} {p}/{t}")
 
+    trace = aggregate_trace_metrics([r.extra.get("trace_metrics") for _, r in results])
+    paths = summarize_paths([r.extra.get("path") for _, r in results])
+    print("\nTrace and path:")
+    print(f"  traces captured: {trace['traces_available']}/{trace['cases']}")
+    if trace["traces_available"]:
+        print(
+            f"  avg spans={trace['avg_span_count']:.1f} avg LLM calls={trace['avg_llm_calls']:.1f} "
+            f"avg tool calls={trace['avg_tool_calls']:.1f} avg SQL attempts={trace['avg_sql_attempts']:.1f}"
+        )
+        print(
+            f"  SQL retries={trace['total_sql_retries']} error spans={trace['total_error_spans']} "
+            f"path efficiency={trace['avg_path_efficiency']:.1%}"
+        )
+    if paths["path_expected"]:
+        print(
+            f"  path checks: {paths['path_passed']} passed, {paths['path_failed']} failed, "
+            f"{paths['path_inconclusive']} inconclusive"
+        )
+
 
 def _write_report(
     results: list[tuple[GoldenExample, ScoreResult]],
@@ -885,16 +964,23 @@ def _write_report(
     json_path = settings.eval_reports_dir / f"report-{ts}.json"
     md_path = settings.eval_reports_dir / f"report-{ts}.md"
 
+    trace_summary = aggregate_trace_metrics([r.extra.get("trace_metrics") for _, r in results])
+    path_summary = summarize_paths([r.extra.get("path") for _, r in results])
     payload = {
         "timestamp": ts,
         "mock": mock,
         **meta,
+        "trace_metrics": trace_summary,
+        "path_metrics": path_summary,
         "results": [
             {
                 "id": ex.id,
                 "agent": ex.agent,
                 "tags": list(ex.tags),
                 "answer_type": ex.answer_type,
+                "evaluator": r.extra.get("evaluator"),
+                "capability": r.extra.get("capability"),
+                "behaviors": r.extra.get("behaviors") or [],
                 "question": ex.question,
                 "verdict": r.verdict,
                 "method": r.method,
@@ -912,6 +998,8 @@ def _write_report(
                 "answer_status": r.extra.get("answer_status"),
                 "latency_s": r.extra.get("latency_s", 0.0),
                 "token_usage": r.extra.get("token_usage") or {},
+                "trace_metrics": r.extra.get("trace_metrics"),
+                "path": r.extra.get("path"),
             }
             for ex, r in results
         ],
@@ -948,6 +1036,56 @@ def _write_report(
             f"pass^{K} = {pk}/{n_ex} ({mt['pass_all_k_rate']:.1%})"
         )
     lines.append(f"- **ids:** {', '.join(meta.get('ids') or [])}")
+    holistic = meta.get("holistic_suite") or {}
+    if holistic:
+        evaluator_mix = ", ".join(f"{k}={v}" for k, v in (holistic.get("evaluators") or {}).items())
+        capability_mix = ", ".join(f"{k}={v}" for k, v in (holistic.get("capabilities") or {}).items())
+        lines.append("")
+        lines.append("## Holistic coverage")
+        lines.append(
+            f"- **suite:** {holistic.get('executable_cases', 0)} fixture cases + "
+            f"{holistic.get('live_data_cases', 0)} live SQL-ground-truth cases"
+        )
+        lines.append(f"- **evaluator mix:** {evaluator_mix}")
+        lines.append(f"- **capabilities:** {capability_mix}")
+        lines.append(
+            f"- **path expectations:** {holistic.get('path_checked', 0)} · "
+            f"guardrails: {holistic.get('guardrail_cases', 0)} · "
+            f"multi-turn: {holistic.get('multi_turn_cases', 0)} · "
+            f"House Chat: {holistic.get('house_cases', 0)}"
+        )
+    lines.append("")
+    lines.append("## Trace and path metrics")
+    lines.append(
+        f"- **traces captured:** {trace_summary['traces_available']}/{trace_summary['cases']}"
+    )
+    if trace_summary["traces_available"]:
+        lines.append(
+            f"- **average route:** {trace_summary['avg_span_count']:.1f} spans · "
+            f"{trace_summary['avg_llm_calls']:.1f} LLM calls · "
+            f"{trace_summary['avg_tool_calls']:.1f} tool calls · "
+            f"{trace_summary['avg_sql_attempts']:.1f} SQL attempts · "
+            f"{trace_summary['avg_planning_steps']:.1f} planning steps"
+        )
+        lines.append(
+            f"- **waste/error:** {trace_summary['total_sql_retries']} SQL retries · "
+            f"{trace_summary['total_sql_validation_failures']} SQL validation rejections · "
+            f"{trace_summary['total_error_spans']} error spans · "
+            f"path efficiency {trace_summary['avg_path_efficiency']:.1%}"
+        )
+    if path_summary["path_expected"]:
+        lines.append(
+            f"- **path checks:** {path_summary['path_passed']} passed · "
+            f"{path_summary['path_failed']} failed · "
+            f"{path_summary['path_inconclusive']} inconclusive"
+        )
+        if path_summary["failure_kinds"]:
+            lines.append(
+                "- **path failures:** "
+                + "; ".join(
+                    f"{reason} ({count})" for reason, count in path_summary["failure_kinds"].items()
+                )
+            )
     lines.append("")
     lines.append("| id | agent | type | verdict | method |")
     lines.append("|---|---|---|---|---|")
@@ -964,6 +1102,20 @@ def _write_report(
             lines.append(f"- **trace file:** `{r.extra['trace_file']}`")
         if r.extra.get("trace_id"):
             lines.append(f"- **trace id:** `{r.extra['trace_id']}`")
+        metrics = r.extra.get("trace_metrics") or {}
+        if metrics.get("trace_available"):
+            lines.append(
+                f"- **trace metrics:** {metrics.get('span_count', 0)} spans · "
+                f"{metrics.get('llm_calls', 0)} LLM calls · "
+                f"{metrics.get('tool_calls', 0)} tool calls · "
+                f"{metrics.get('sql_attempts', 0)} SQL attempts · "
+                f"{metrics.get('error_spans', 0)} error spans"
+            )
+        path = r.extra.get("path") or {}
+        if path.get("verdict") and path.get("verdict") != "NOT_CHECKED":
+            lines.append(f"- **path:** {path['verdict']} — {path.get('reason', '')}")
+        if path.get("efficiency") is not None:
+            lines.append(f"- **path efficiency:** {float(path['efficiency']):.1%}")
         if r.extra.get("trace_export_error"):
             lines.append(f"- **trace export error:** `{r.extra['trace_export_error']}`")
         if r.verdict == "ERROR" and r.extra.get("traceback"):
