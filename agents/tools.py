@@ -24,6 +24,8 @@ from config import settings, LLM_STOP_SEQUENCES
 import db.duckdb_store as store
 import db.vector_store as vs
 import db.schema_catalog as schema
+from db import criteria as criterion_gate
+from db.common import json_safe
 import services.bike_routing as bike_routing
 import services.transit_routing as transit_routing
 from agents.query_planner import build_query_plan
@@ -60,30 +62,9 @@ _AGGREGATE_CALL_RE = re.compile(r"\b(?:AVG|SUM|COUNT|MEDIAN|MIN|MAX)\s*\(", re.I
 # ── Typed results and capability bounds (agents/tool_result.py, agents/capabilities.py) ──
 
 
-def _json_safe_scalar(v: Any) -> Any:
-    """Convert numpy/pandas scalars to JSON-safe Python primitives for ToolResult evidence."""
-    if v is None:
-        return None
-    if isinstance(v, (bool, int, str)):
-        return v
-    if isinstance(v, float):
-        return None if (v != v or v in (float("inf"), float("-inf"))) else v
-    if hasattr(v, "isoformat"):
-        try:
-            return None if pd.isna(v) else v.isoformat()
-        except Exception:
-            return str(v)
-    if hasattr(v, "item"):
-        try:
-            return v.item()
-        except Exception:
-            return str(v)
-    return str(v)
-
-
 def _df_evidence_rows(df: pd.DataFrame, max_rows: int = 50) -> list[dict[str, Any]]:
     view = df.head(max_rows)
-    return [{str(k): _json_safe_scalar(v) for k, v in row.items()} for row in view.to_dict(orient="records")]
+    return [{str(k): json_safe(v) for k, v in row.items()} for row in view.to_dict(orient="records")]
 
 
 def _excluded_notes_for_plan(query_plan) -> list[str]:
@@ -94,6 +75,51 @@ def _excluded_notes_for_plan(query_plan) -> list[str]:
     if "exclude NULL" in (getattr(query_plan, "null_policy", ()) or ()):
         notes.append("NULL metric rows excluded from aggregate calculations.")
     return notes
+
+
+def _plan_evidence(query_plan) -> dict[str, Any]:
+    """The executed plan's own facts, so capture and provenance need no re-planning.
+
+    These keys are additive to the existing evidence envelope.  They are what the
+    preference layer reads (semantic keys, tables, filters, entities); the raw
+    question is never stored.
+    """
+    plan = query_plan
+    # A confirmed preference applied by _preference_defaults is a system default,
+    # not a fresh observation about the person.  Strip exactly what was added so
+    # the preference learner cannot reinforce its own defaults.
+    applied_fragments = set(getattr(plan, "_preference_default_fragments", ()) or ())
+    applied_entities = list(getattr(plan, "_preference_default_entities", ()) or ())
+    return {
+        "semantic_keys": [str(k) for k in (getattr(plan, "semantic_keys", None) or [])],
+        "question_type": str(getattr(plan, "question_type", "") or ""),
+        "operation": str(getattr(plan, "operation", "") or ""),
+        "filters": [str(f) for f in (getattr(plan, "filters", None) or [])],
+        "entity_filters": [
+            str(f) for f in (getattr(plan, "entity_filters", None) or []) if str(f) not in applied_fragments
+        ],
+        "resolved_entities": [
+            dict(e)
+            for e in (getattr(plan, "resolved_entities", None) or [])
+            if isinstance(e, dict) and e not in applied_entities
+        ],
+        "preference_defaults_applied": [str(k) for k in getattr(plan, "_preference_defaults_applied", ()) or ()],
+    }
+
+
+def _preference_defaults(query_plan, request: str) -> list[str]:
+    """Apply a confirmed area default before the cache signature is computed.
+
+    The seam is deliberately narrow (services/preferences.py::apply_confirmed_defaults):
+    a confirmed city or ZIP can fill an *unstated* area on a house-ranking query,
+    never an aggregate, a comparison or a question that already names a place.
+    """
+    try:
+        from services import preferences as user_preferences
+
+        return user_preferences.apply_confirmed_defaults(query_plan, request)
+    except Exception:
+        return []
 
 
 def _envelope(
@@ -168,7 +194,7 @@ def _typed_tool(kind: str):
             ev: dict[str, Any] = {}
             if ok and isinstance(payload, dict):
                 scalar_row = {
-                    str(k): _json_safe_scalar(v) for k, v in payload.items() if not isinstance(v, (dict, list))
+                    str(k): json_safe(v) for k, v in payload.items() if not isinstance(v, (dict, list))
                 }
                 if scalar_row:
                     ev = {
@@ -396,8 +422,10 @@ def _validate_sql_against_plan(sql: str, query_plan) -> None:
     if not guard_res.passed:
         raise ValueError(f"SQL Guardrail violation: {'; '.join(guard_res.reasons)}")
 
+    inspection = None
     try:
-        refs = {t.lower() for t in sql_inspector.inspect_sql(sql).tables}
+        inspection = sql_inspector.inspect_sql(sql)
+        refs = {t.lower() for t in inspection.tables}
     except sql_inspector.SqlInspectionError:
         refs = {m.group(1).lower() for m in _TABLE_REF.finditer(sql)}
     except sql_inspector.SqlInspectorUnavailable:
@@ -463,6 +491,27 @@ def _validate_sql_against_plan(sql: str, query_plan) -> None:
                 continue
             if not selected.intersection(keys):
                 raise ValueError(f"Generated SQL introduced an unplanned filter on semantic field '{col}'.")
+
+    # Declared-only criteria (beds, baths, age, HOA today) compile no predicate and no ranking.  The
+    # semantic scan above cannot see them because they deliberately have no catalog concept yet; this
+    # gate covers both the parse-tree facts and a regex fallback for older/unavailable inspectors.
+    try:
+        criterion_defs = criterion_gate.active_seed(store.get_conn())
+    except Exception:
+        criterion_defs = criterion_gate.CRITERION_SEED
+    blocked = (
+        criterion_gate.declared_only_columns_in(
+            inspection.filter_columns | inspection.order_columns, defs=criterion_defs
+        )
+        if inspection is not None
+        else criterion_gate.declared_only_columns_in_sql(sql, defs=criterion_defs)
+    )
+    if blocked:
+        raise ValueError(
+            "SQL uses declared-only criterion column(s): "
+            + ", ".join(blocked)
+            + ". They compile no predicate or ranking until their reviewed criterion_defs version bump."
+        )
 
     _verify_plan_contract(sql, query_plan)
 
@@ -1108,6 +1157,11 @@ def query_database(
                 columns=facts.get("columns", ()),
             )
 
+    # A confirmed user preference may fill an unstated area on a house-ranking
+    # question.  It has to happen before the semantic signature below, or a cached
+    # unfiltered answer could be replayed for a now-personalized question.
+    _preference_defaults(structured_plan, request)
+
     # A dataset level that is not loaded is decided from the catalog BEFORE the semantic cache: cached "empty"
     # evidence must not outlive the data, and the request must never reach SQL generation where an aggregate over an
     # empty filter comes back as NULL and invites a guess (agents/answer_policy.py::availability_gap).
@@ -1206,6 +1260,7 @@ def _parse_derived_evidence(routed_text: str, structured_plan) -> dict[str, Any]
 
 def _answer(request: str, requirements: str, presentation: str, structured_plan=None) -> str:
     structured_plan = structured_plan or build_query_plan(request)
+    _preference_defaults(structured_plan, request)
     # Requests that must not reach SQL generation (ambiguous place, polygon-derived measure, known-unloaded topic) are
     # decided from catalog metadata in agents/answer_policy.py - there is no question-specific branch here.
     routed = answer_policy.route_before_sql(structured_plan, request, presentation=presentation)
@@ -1218,8 +1273,10 @@ def _answer(request: str, requirements: str, presentation: str, structured_plan=
                 status=answer_status.OK,
                 row_count=ev.get("row_count"),
                 columns=ev.get("columns", ()),
-                evidence=ev,
+                evidence={**_plan_evidence(structured_plan), **ev},
             )
+        if isinstance(routed, tool_result.ToolResult):
+            routed.evidence.update({k: v for k, v in _plan_evidence(structured_plan).items() if k not in routed.evidence})
         return routed
 
     try:
@@ -1270,7 +1327,7 @@ def _answer(request: str, requirements: str, presentation: str, structured_plan=
             status=res_facts.get("status", answer_status.OK),
             row_count=res_facts.get("row_count"),
             columns=res_facts.get("columns", ()),
-            evidence=res_ev,
+            evidence={**_plan_evidence(structured_plan), **res_ev},
         )
     return full_text
 

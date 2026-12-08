@@ -92,6 +92,8 @@ class Inspection:
     files: list = field(default_factory=list)
     functions: set = field(default_factory=set)  # every scalar / aggregate / window function name
     limit: int | None = None  # outermost LIMIT, when it is a constant
+    filter_columns: set = field(default_factory=set)  # canonical columns in WHERE / HAVING / QUALIFY
+    order_columns: set = field(default_factory=set)  # canonical columns in any ORDER BY
 
 
 # ---------------------------------------------------------------------------
@@ -341,6 +343,47 @@ class _Walker:
                 conjuncts.extend(("where", c) for c in _flatten(where, "CONJUNCTION_AND"))
             for origin, expr in conjuncts:
                 self._predicate(origin, expr, blk)
+                # JOIN ... ON is a predicate too; a declared-only column there can filter rows
+                # just as effectively as one in WHERE.
+                self.ins.filter_columns.update(self._columns_in(expr))
+            for clause_name in ("where_clause", "having", "qualify"):
+                clause = node.get(clause_name)
+                if clause:
+                    self.ins.filter_columns.update(self._columns_in(clause))
+            for d in _iter_dicts(node):
+                if d.get("type") == "ORDER_MODIFIER":
+                    for order in d.get("orders", []) or []:
+                        expr = order.get("expression")
+                        if expr:
+                            self.ins.order_columns.update(self._columns_in(expr))
+                # Window ranking and aggregate FILTER are filtering/ranking paths that never
+                # appear in the statement's WHERE or ORDER BY clauses.
+                for filter_key in ("filter", "filter_expr"):
+                    if d.get(filter_key):
+                        self.ins.filter_columns.update(self._columns_in(d[filter_key]))
+                if d.get("class") == "WINDOW":
+                    for order in d.get("orders", []) or []:
+                        expr = order.get("expression")
+                        if expr:
+                            self.ins.order_columns.update(self._columns_in(expr))
+                for order in d.get("arg_orders", []) or []:
+                    expr = order.get("expression")
+                    if expr:
+                        self.ins.order_columns.update(self._columns_in(expr))
+            # Positional ORDER BY (ORDER BY 1) ranks by a select-list expression without naming
+            # its column; resolve the position so the criterion gate sees it too.
+            select_list = node.get("select_list") or []
+            for modifier in node.get("modifiers", []) or []:
+                if modifier.get("type") != "ORDER_MODIFIER":
+                    continue
+                for order in modifier.get("orders", []) or []:
+                    position = _const(order.get("expression"))
+                    try:
+                        index = int(position) - 1 if position is not None else -1
+                    except (TypeError, ValueError):
+                        index = -1
+                    if 0 <= index < len(select_list):
+                        self.ins.order_columns.update(self._columns_in(select_list[index]))
             for sub in self._subqueries({k: v for k, v in node.items() if k not in ("from_table", "cte_map")}):
                 self._node(sub)
         finally:
@@ -421,6 +464,15 @@ class _Walker:
         return [alias]
 
     # -- predicates ---------------------------------------------------------------------------------------------
+    def _columns_in(self, node) -> set[str]:
+        """Canonical columns referenced by an expression (used by the criterion gate)."""
+        out: set[str] = set()
+        for d in _iter_dicts(node):
+            if d.get("class") == "COLUMN_REF":
+                canonical = self.res.column(d.get("column_names") or ["?"])[0]
+                out.add(canonical[2:] if canonical.startswith("?.") else canonical)
+        return out
+
     def _value_pred(self, e: dict) -> ValuePred | None:
         c, t = e.get("class"), e.get("type")
         if c == "COMPARISON" and t == "COMPARE_EQUAL":
