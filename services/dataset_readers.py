@@ -29,6 +29,8 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from db.common import json_safe, quote_ident
+
 TABULAR = {
     ".csv": "csv",
     ".tsv": "csv",
@@ -192,9 +194,7 @@ def slugify_table_name(title: str) -> str:
     return s
 
 
-def qi(name: str) -> str:
-    """Quote an identifier for DuckDB."""
-    return '"' + str(name).replace('"', '""') + '"'
+qi = quote_ident
 
 
 # ---------------------------------------------------------------------------
@@ -492,24 +492,6 @@ def normalize_frame(df: pd.DataFrame) -> tuple[pd.DataFrame, list[dict]]:
     return pd.DataFrame(cols), records
 
 
-def json_safe(value: Any) -> Any:
-    """Make a cell JSON-serialisable (NaN/NaT -> None, numpy -> python, timestamps -> ISO text)."""
-    if value is None:
-        return None
-    try:
-        if pd.isna(value):
-            return None
-    except (TypeError, ValueError):
-        pass
-    if isinstance(value, (pd.Timestamp,)):
-        return value.isoformat()
-    if isinstance(value, np.generic):
-        return value.item()
-    if isinstance(value, (str, int, float, bool)):
-        return value
-    return str(value)
-
-
 def preview_records(df: pd.DataFrame, n: int = 8) -> list[dict]:
     head = df.head(n)
-    return [{c: json_safe(v) for c, v in row.items()} for row in head.to_dict(orient="records")]
+    return [{c: json_safe(v, null_non_finite=False) for c, v in row.items()} for row in head.to_dict(orient="records")]

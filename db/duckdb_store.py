@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from config import settings
+from db.common import json_safe
 
 
 _conn: Optional[duckdb.DuckDBPyConnection] = None
@@ -217,18 +218,9 @@ def _json_safe_record(record: dict) -> dict:
     to_dict() can hand back but json.dumps() rejects — a Timestamp/NaT that
     slipped past the column-dtype pass above (e.g. an object-dtype column
     holding a mixed value), or a numpy scalar (np.int64, np.bool_, ...)
-    instead of a native Python type."""
-    import numpy as np
-
-    safe = {}
-    for k, v in record.items():
-        if isinstance(v, pd.Timestamp) or v is pd.NaT:
-            safe[k] = None if pd.isna(v) else v.isoformat()
-        elif isinstance(v, np.generic):
-            safe[k] = v.item()
-        else:
-            safe[k] = v
-    return safe
+    instead of a native Python type. Unknown objects pass through, so a
+    Decimal or bytes value keeps the type its caller expects."""
+    return {k: json_safe(v, coerce_unknown=False) for k, v in record.items()}
 
 
 def get_setting(key: str, default: Any = None) -> Any:
@@ -1124,21 +1116,6 @@ def get_geocode_stats() -> dict:
     """)
     total = query("SELECT COUNT(*) as n FROM sold_homes").iloc[0]["n"]
     return {"total": int(total), "breakdown": rows}
-
-
-def get_top_msas_by_population(n: int = 50) -> list[dict]:
-    return query_json(f"""
-        SELECT m.*, 
-               AVG(n.risk_score) as avg_risk_score,
-               AVG(n.risk_npctl) as avg_risk_percentile,
-               MEDIAN(n.eal_valt) as median_eal
-        FROM census_msa m
-        JOIN cbsa_counties cb ON m.msa_code = cb.cbsa_code
-        JOIN nri_tracts n ON (cb.state_fips || cb.county_fips) = n.county_fips
-        GROUP BY m.msa_code, m.name, m.population, m.geo_id
-        ORDER BY m.population DESC
-        LIMIT {n}
-    """)
 
 
 def checkpoint(db_path: Path | None = None) -> None:

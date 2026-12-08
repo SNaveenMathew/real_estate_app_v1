@@ -52,6 +52,7 @@ from db.catalog_model import (
 )
 from db.catalog_seed import NRI_HAZARD_COLUMNS  # fixed hazard-code -> label map (not per-source metadata)
 from db import entity_lexicon, text_match
+from db.common import quote_literal
 
 
 DOMAIN_LABELS = {
@@ -1036,8 +1037,7 @@ def resolve_request_entities(query: str, candidate_tables: set[str] | None = Non
 
 
 def _entity_predicate(entity: dict) -> str:
-    value = entity["value"].replace("'", "''")
-    return f"{entity['table']}.{entity['column']} = '{value}'"
+    return f"{entity['table']}.{entity['column']} = {quote_literal(entity['value'])}"
 
 
 def _edge_allowed(rel: Relationship, pins: dict[str, set[str]] | None) -> bool:

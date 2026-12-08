@@ -17,6 +17,7 @@ import pandas as pd
 
 from config import settings
 import db.duckdb_store as store
+from db.common import json_safe
 
 
 __all__ = [
@@ -51,27 +52,16 @@ def _norm_folder_name(value: str) -> str:
     return _re.sub(r"\s+", " ", str(value).strip().lower())
 
 
+def _json_safe_value(value):
+    """Bike attributes keep their historical encoding: timestamps are text, ±inf is preserved."""
+    if isinstance(value, pd.Timestamp):
+        return str(value)
+    return json_safe(value, null_non_finite=False)
+
+
 def _bike_route_id(city: str, layer_type: str, source_file: str, row_pos: int) -> str:
     key = f"{city}:{layer_type}:{source_file}:{row_pos}"
     return hashlib.md5(key.encode()).hexdigest()[:20]
-
-
-def _json_safe_value(value):
-    if value is None:
-        return None
-    try:
-        if pd.isna(value):
-            return None
-    except Exception:
-        pass
-    if hasattr(value, "item"):
-        try:
-            value = value.item()
-        except Exception:
-            pass
-    if isinstance(value, (str, int, float, bool)) or value is None:
-        return value
-    return str(value)
 
 
 def load_bike_routes() -> int:

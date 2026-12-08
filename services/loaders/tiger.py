@@ -30,6 +30,7 @@ import pandas as pd
 
 from config import settings
 import db.duckdb_store as store
+from db.common import json_safe
 
 __all__ = [
     "load_tiger_zcta5",
@@ -270,17 +271,8 @@ def _short_place_name(name) -> str | None:
 
 
 def _json_value(value):
-    if value is None or (isinstance(value, float) and np.isnan(value)) or value is pd.NA:
-        return None
-    if isinstance(value, (np.integer,)):
-        return int(value)
-    if isinstance(value, (np.floating,)):
-        return None if np.isnan(value) else float(value)
-    if isinstance(value, (np.bool_,)):
-        return bool(value)
-    if isinstance(value, (pd.Timestamp,)):
-        return value.isoformat()
-    return str(value)
+    """TIGER attributes keep their historical encoding: numpy values stay typed, native scalars are text."""
+    return json_safe(value, null_non_finite=False, native_strings=True)
 
 
 def _properties(gdf) -> list[str]:

@@ -59,6 +59,7 @@ import pandas as pd
 
 import db.duckdb_store as store
 import db.schema_catalog as schema
+from db.common import quote_ident
 from services import geo_utils
 from services.relationship_discovery import LAT_NAMES, LON_NAMES
 
@@ -109,8 +110,7 @@ class LayerError(ValueError):
     """A bad layer name or parameter; safe to show to the user."""
 
 
-def _q(name: str) -> str:
-    return '"' + name.replace('"', '""') + '"'
+_q = quote_ident
 
 
 def _prettify(name: str) -> str:

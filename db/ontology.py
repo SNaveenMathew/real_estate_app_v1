@@ -62,6 +62,7 @@ import db.catalog_store as catalog_store
 import db.duckdb_store as store
 import db.schema_catalog as schema
 from db import transforms as tx
+from db.common import humanize as _humanize
 
 NAMESPACE = "urn:rei:"
 BUILTIN_DATASET_ID = "__builtin__"
@@ -115,10 +116,6 @@ def _loads(text: Any, default: Any) -> Any:
 
 def _iri(kind: str, key: str) -> str:
     return f"{NAMESPACE}{kind}:{key}"
-
-
-def _humanize(key: str) -> str:
-    return str(key or "").replace("_", " ").strip() or str(key)
 
 
 def _cached(key: tuple, build) -> dict:

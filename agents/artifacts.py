@@ -48,6 +48,7 @@ from typing import Any
 import pandas as pd
 
 from config import settings
+from db.common import json_safe
 
 # ---------------------------------------------------------------------------
 # Per-turn artifact bus
@@ -88,34 +89,10 @@ def collect_artifacts() -> list[dict[str, Any]]:
     return list(_artifacts_var.get() or [])
 
 
-# ---------------------------------------------------------------------------
-# JSON-safety helpers
-# ---------------------------------------------------------------------------
-# DuckDB -> pandas can hand back Timestamp/NaT/NaN/numpy scalars, none of
-# which json.dumps() accepts. db/duckdb_store.py::query_json already does
-# this same defensive pass for its own callers; this is the equivalent for
-# a DataFrame that's already in hand (classify_dataframe never re-runs the
-# query, so it can't reuse query_json without doubling the DB round trip).
-
-
-def _json_safe_scalar(v: Any) -> Any:
-    import numpy as np
-
-    if v is None:
-        return None
-    if isinstance(v, float) and (v != v or v in (float("inf"), float("-inf"))):
-        return None
-    if isinstance(v, pd.Timestamp) or v is pd.NaT:
-        return None if pd.isna(v) else v.isoformat()
-    if isinstance(v, np.generic):
-        return v.item()
-    return v
-
-
 def _records(df: pd.DataFrame, max_rows: int) -> tuple[list[dict], bool, int]:
     total = len(df)
     view = df.head(max_rows)
-    rows = [{k: _json_safe_scalar(v) for k, v in row.items()} for row in view.to_dict(orient="records")]
+    rows = [{k: json_safe(v, coerce_unknown=False) for k, v in row.items()} for row in view.to_dict(orient="records")]
     return rows, total > max_rows, total
 
 
@@ -186,7 +163,7 @@ def _map_points_artifact(
             lat_f, lon_f = float(row.get(lat_col)), float(row.get(lon_col))
         except (TypeError, ValueError):
             continue
-        fields = {k: _json_safe_scalar(v) for k, v in row.items() if k not in (lat_col, lon_col)}
+        fields = {k: json_safe(v, coerce_unknown=False) for k, v in row.items() if k not in (lat_col, lon_col)}
         points.append(
             {
                 "lat": lat_f,
@@ -226,21 +203,21 @@ def _chart_artifact(
         except Exception:
             work = df
 
-    categories = ["" if (v := _json_safe_scalar(raw)) is None else str(v) for raw in work[dim_col].tolist()]
+    categories = ["" if (v := json_safe(raw, coerce_unknown=False)) is None else str(v) for raw in work[dim_col].tolist()]
     if len(dimension_cols) > 1:
         # An explicit "chart" hint relaxes the "exactly one dimension" rule
         # (see classify_dataframe). Fold any extra dimension columns into
         # the category label so the chart stays one-dimensional without
         # dropping evidence the user's request specifically named.
         for extra_col in dimension_cols[1:]:
-            extra_vals = [str(_json_safe_scalar(v)) for v in work[extra_col].tolist()]
+            extra_vals = [str(json_safe(v, coerce_unknown=False)) for v in work[extra_col].tolist()]
             categories = [f"{cat} / {extra}" for cat, extra in zip(categories, extra_vals)]
 
     series = []
     for col in numeric_cols:
         values = []
         for raw in work[col].tolist():
-            safe = _json_safe_scalar(raw)
+            safe = json_safe(raw, coerce_unknown=False)
             values.append(float(safe) if isinstance(safe, (int, float)) else None)
         series.append({"name": _prettify(col), "values": values})
 

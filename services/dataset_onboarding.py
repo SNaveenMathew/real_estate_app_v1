@@ -28,6 +28,7 @@ import db.schema_catalog as schema
 import db.transforms as tx
 from config import settings
 from db import catalog_store
+from db.common import humanize as _humanize
 from db.catalog_model import (
     AVG,
     MAX,
@@ -106,10 +107,6 @@ def _get(dataset_id: str) -> dict:
     if not ds:
         raise OnboardingError("Dataset not found.", 404)
     return ds
-
-
-def _humanize(name: str) -> str:
-    return re.sub(r"\s+", " ", str(name).replace("_", " ")).strip()
 
 
 def _default_domain(columns: list[dict]) -> str:
