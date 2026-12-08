@@ -21,6 +21,7 @@ __pycache__/
 *.pyd
 
 # Virtualenv
+.venv/
 venv/
 env/
 ENV/
