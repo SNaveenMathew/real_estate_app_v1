@@ -23,7 +23,7 @@ but no fixture rows** is an example that cannot pass until the fixture grows. `p
 | `crime_incidents` | 5 | 4 | covered |
 | `house_commute` | 2 | 2 | covered |
 | `house_snapshots` | 8 | 1 | covered |
-| `houses` | 6 | 45 | covered |
+| `houses` | 6 | 47 | covered |
 | `market_heat_index` | 2 | 1 | covered |
 | `nri_tracts` | 4 | 14 | covered |
 | `place_boundaries` | 2 | 3 | covered |
