@@ -18,21 +18,29 @@ The application owns execution, sandboxing, and security -- no rule-based routin
 from __future__ import annotations
 
 import ast
-import inspect
 import json
-import re
 from time import perf_counter
 from typing import Any, Literal
 
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_openai import ChatOpenAI
 from pydantic import BaseModel, Field
 
-from config import settings, LLM_STOP_SEQUENCES
 from agents.response_validator import validate_response
 from agents.artifacts import classify_dataframe, emit_artifact, reset_artifacts, collect_artifacts
 from agents import answer_status, llm_resilience, tool_result
 from services.guardrails import OutlinesStructuredClient
+from agents.code_agent_runtime import (
+    build_chat_model,
+    build_structured_client,
+    clean_code,
+    execute_program,
+    extract_text,
+    messages_to_text,
+    render_evidence,
+    tool_messages_from_calls,
+    validate_program,
+)
 
 
 # -- Constants ----------------------------------------------------------------
@@ -451,100 +459,27 @@ class HouseCodeAgentProgramError(ValueError):
     pass
 
 
-def _invoke_approved(name: str, function_obj, args: tuple, kwargs: dict):
-    """Invoke an approved house function, normalizing positional args."""
-    if args:
-        fields = list(inspect.signature(function_obj).parameters.keys())
-        if len(args) > len(fields):
-            raise HouseCodeAgentProgramError(f"Too many positional arguments for approved function '{name}'.")
-        for field, value in zip(fields, args):
-            if field in kwargs:
-                raise HouseCodeAgentProgramError(f"Argument '{field}' supplied both positionally and by keyword.")
-            kwargs[field] = value
-    return function_obj(**kwargs)
-
-
 def _validate_house_program(source: str, approved_names: set) -> ast.Module:
-    """AST validation: only approved function calls are permitted."""
-    if not source:
-        raise HouseCodeAgentProgramError("Code agent returned empty code.")
-    if len(source) > HOUSE_CODE_AGENT_MAX_CHARS:
-        raise HouseCodeAgentProgramError("Generated code exceeded the maximum size.")
-
-    from services.guardrails import CodeAgentGuardrail
-
-    guard_res = CodeAgentGuardrail.validate_code_program(source, approved_names, max_chars=HOUSE_CODE_AGENT_MAX_CHARS)
-    if not guard_res.passed:
-        raise HouseCodeAgentProgramError("; ".join(guard_res.reasons))
-
-    try:
-        tree = ast.parse(source, mode="exec")
-    except SyntaxError as exc:
-        raise HouseCodeAgentProgramError(f"Generated code is invalid Python: {exc}") from exc
-
-    allowed_stmt = (ast.Assign, ast.Expr)
-    assigned_names: set = set()
-    call_count = 0
-
-    for node in ast.walk(tree):
-        if isinstance(node, ast.stmt) and not isinstance(node, allowed_stmt):
-            raise HouseCodeAgentProgramError(
-                f"Unsupported statement {type(node).__name__}; only assignments and function calls are allowed."
-            )
-        if isinstance(node, (ast.Import, ast.ImportFrom, ast.Attribute, ast.Subscript, ast.Lambda)):
-            raise HouseCodeAgentProgramError(f"Unsupported expression {type(node).__name__}.")
-        if isinstance(node, ast.Assign):
-            if len(node.targets) != 1 or not isinstance(node.targets[0], ast.Name):
-                raise HouseCodeAgentProgramError("Assignments must target one simple variable name.")
-            assigned_names.add(node.targets[0].id)
-        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
-            if node.id not in assigned_names and node.id not in approved_names:
-                raise HouseCodeAgentProgramError(f"Unknown variable '{node.id}' in generated code.")
-        if isinstance(node, ast.Call):
-            call_count += 1
-            if not isinstance(node.func, ast.Name) or node.func.id not in approved_names:
-                raise HouseCodeAgentProgramError("Generated code may call only approved house functions.")
-            for kw in node.keywords:
-                if kw.arg is None:
-                    raise HouseCodeAgentProgramError("**kwargs are not allowed.")
-        if isinstance(node, ast.Expr) and not isinstance(node.value, ast.Call):
-            raise HouseCodeAgentProgramError("Only bare function-call expressions are allowed.")
-        if isinstance(node, (ast.If, ast.For, ast.While, ast.Try, ast.With, ast.FunctionDef, ast.ClassDef)):
-            raise HouseCodeAgentProgramError("Control flow and definitions are not allowed in generated code.")
-
-    if call_count == 0:
-        raise HouseCodeAgentProgramError("Generated code must call at least one approved house function.")
-    return tree
+    return validate_program(
+        source,
+        approved_names,
+        error_class=HouseCodeAgentProgramError,
+        max_chars=HOUSE_CODE_AGENT_MAX_CHARS,
+        function_label="house",
+        allow_positional=True,
+    )
 
 
 def _execute_house_program(source: str, approved_functions: dict) -> tuple:
-    """Validate and execute the generated program; return (final_result, calls)."""
-    approved_names = set(approved_functions.keys())
-    tree = _validate_house_program(source, approved_names)
-    calls: list = []
-
-    namespace: dict = {}
-    for name, fn in approved_functions.items():
-
-        def make_wrapper(function_name: str, function_obj):
-            def wrapped(*args, **kwargs):
-                result = _invoke_approved(function_name, function_obj, args, kwargs)
-                calls.append((function_name, result))
-                return result
-
-            return wrapped
-
-        namespace[name] = make_wrapper(name, fn)
-
-    namespace["__builtins__"] = {}
-    exec(compile(tree, "<house-code-agent>", "exec"), namespace, namespace)
-
-    final_result = namespace.get("final_result")
-    if final_result is None and calls:
-        final_result = calls[-1][1]
-    if final_result is None:
-        raise HouseCodeAgentProgramError("Generated code did not produce a result.")
-    return final_result, calls
+    return execute_program(
+        source,
+        approved_functions,
+        error_class=HouseCodeAgentProgramError,
+        max_chars=HOUSE_CODE_AGENT_MAX_CHARS,
+        filename="<house-code-agent>",
+        function_label="house",
+        allow_positional=True,
+    )
 
 
 # -- Prompts ------------------------------------------------------------------
@@ -688,17 +623,7 @@ class HouseActionIR(BaseModel):
 def _get_structured_house_agent() -> OutlinesStructuredClient:
     global _house_structured_agent
     if _house_structured_agent is None:
-        _house_structured_agent = OutlinesStructuredClient(
-            base_url=settings.llama_server_base_url,
-            api_key="not-needed",
-            model=settings.llama_server_model,
-            output_schema=HouseActionIR,
-            temperature=0.0,
-            max_tokens=256,
-            timeout=settings.llm_request_timeout,
-            max_retries=settings.llm_max_retries,
-            stop=LLM_STOP_SEQUENCES,
-        )
+        _house_structured_agent = build_structured_client(HouseActionIR)
     return _house_structured_agent
 
 
@@ -722,98 +647,16 @@ def _compile_house_action_ir(ir: HouseActionIR, user_message: str) -> str:
 def _get_house_code_agent() -> ChatOpenAI:
     global _house_code_agent
     if _house_code_agent is None:
-        _house_code_agent = ChatOpenAI(
-            base_url=settings.llama_server_base_url,
-            api_key="not-needed",
-            model=settings.llama_server_model,
-            temperature=0.0,
-            max_tokens=min(getattr(settings, "agent_max_tokens", 2000), 1200),
-            timeout=settings.llm_request_timeout,
-            max_retries=settings.llm_max_retries,
-            stop=LLM_STOP_SEQUENCES,
-        )
+        _house_code_agent = build_chat_model(1200)
     return _house_code_agent
 
 
 def _get_house_response_agent() -> ChatOpenAI:
     global _house_response_agent
     if _house_response_agent is None:
-        _house_response_agent = ChatOpenAI(
-            base_url=settings.llama_server_base_url,
-            api_key="not-needed",
-            model=settings.llama_server_model,
-            temperature=0.0,
-            max_tokens=min(getattr(settings, "agent_max_tokens", 2000), 1400),
-            timeout=settings.llm_request_timeout,
-            max_retries=settings.llm_max_retries,
-            stop=LLM_STOP_SEQUENCES,
-        )
+        _house_response_agent = build_chat_model(1400)
     return _house_response_agent
 
-
-# -- Shared helpers -----------------------------------------------------------
-
-
-def _extract_text(resp: Any) -> str:
-    content = getattr(resp, "content", resp)
-    if isinstance(content, str):
-        return content.strip()
-    if isinstance(content, list):
-        parts = []
-        for item in content:
-            if isinstance(item, dict) and item.get("type") == "text":
-                parts.append(str(item.get("text", "")))
-            else:
-                parts.append(str(item))
-        return "".join(parts).strip()
-    return str(content).strip()
-
-
-def _clean_code(raw: str) -> str:
-    text = (raw or "").strip()
-    text = re.sub(r"^```(?:python)?\s*", "", text, flags=re.I)
-    text = re.sub(r"\s*```$", "", text)
-    return text.strip()
-
-
-def _bounded_history(history: list | None, max_chars: int = 8000) -> list:
-    items = list(history or [])
-    kept: list = []
-    total = 0
-    for item in reversed(items):
-        content = str(item.get("content") or "")
-        if kept and total + len(content) > max_chars:
-            break
-        kept.append({"role": item.get("role", "user"), "content": content})
-        total += len(content)
-    kept.reverse()
-    return kept
-
-
-def _messages_to_text(history: list | None, current_message: str) -> str:
-    lines = []
-    for item in _bounded_history(history):
-        role = item.get("role", "user").upper()
-        lines.append(f"{role}: {item.get('content', '')}")
-    lines.append(f"USER: {current_message}")
-    return "\n\n".join(lines)
-
-
-def _render_evidence(calls: list) -> str:
-    chunks = []
-    for name, result in calls:
-        text = str(result)
-        if len(text) > 8000:
-            text = text[:8000] + "\n...[truncated]"
-        chunks.append(f"[{name}]\n{text}")
-    return "\n\n".join(chunks)
-
-
-def _tool_messages_from_calls(calls: list) -> list:
-    return [
-        ToolMessage(content=str(result), tool_call_id=f"house-agent-{i}", name=name)
-        for i, (name, result) in enumerate(calls)
-    ]
 
 
 def _get_stored_description(house_id: str) -> str | None:
@@ -896,7 +739,7 @@ def _generate_house_program(
         else ""
     )
     house_ctx = _house_context_header(house_id)
-    conversation = _messages_to_text(history, user_message)
+    conversation = messages_to_text(history, user_message, max_chars=8000)
     prompt_parts = [
         _HOUSE_CODE_AGENT_PROMPT,
         _linked_datasets_prompt(),
@@ -906,6 +749,14 @@ def _generate_house_program(
     ]
     if prior_evidence:
         prompt_parts.append("EXECUTED EVIDENCE FROM A PREVIOUS STEP:\n" + prior_evidence[:6000])
+    try:
+        from services import preferences as user_preferences
+
+        preference_context = user_preferences.prompt_context()
+    except Exception:
+        preference_context = ""
+    if preference_context:
+        prompt_parts.append(preference_context)
     prompt_parts.append("Generate the next small Python program now.")
 
     try:
@@ -919,7 +770,7 @@ def _generate_house_program(
         )
     except llm_resilience.ModelUnavailable:
         return "final_result = get_house_details()"  # model down: degrade, do not fail
-    code = _clean_code(_extract_text(response))
+    code = clean_code(extract_text(response))
 
     if code:
         try:
@@ -978,7 +829,7 @@ def _generate_house_program(
         )
     except llm_resilience.ModelUnavailable:
         return "final_result = get_house_details()"  # model down: degrade, do not fail
-    retry_code = _clean_code(_extract_text(retry))
+    retry_code = clean_code(extract_text(retry))
     if retry_code:
         try:
             _validate_house_program(retry_code, approved_names)
@@ -996,7 +847,7 @@ def _generate_house_program(
 def _write_house_final_answer_with_model(
     user_message: str, history: list | None, evidence: str, house_id: str = ""
 ) -> str:
-    conversation = _messages_to_text(history, user_message)
+    conversation = messages_to_text(history, user_message, max_chars=8000)
     house_ctx = (_house_context_header(house_id) + "\n\n") if house_id else ""
     prompt = (
         _HOUSE_FINAL_RESPONSE_PROMPT
@@ -1017,7 +868,7 @@ def _write_house_final_answer_with_model(
         ],
         role="house_response_agent",
     )
-    answer = _extract_text(response)
+    answer = extract_text(response)
     if answer:
         return answer
 
@@ -1034,7 +885,7 @@ def _write_house_final_answer_with_model(
         ],
         role="house_response_agent",
     )
-    return _extract_text(retry) or evidence.strip() or "I could not produce a response."
+    return extract_text(retry) or evidence.strip() or "I could not produce a response."
 
 
 def _write_house_final_answer(user_message: str, history: list | None, evidence: str, house_id: str = "") -> str:
@@ -1218,7 +1069,7 @@ def run_house_chat(
                 try:
                     final_result, calls = _execute_house_program(program, approved_functions)
                     all_calls.extend(calls)
-                    step_evidence = _render_evidence(calls)
+                    step_evidence = render_evidence(calls, max_chars=8000)
                     evidence = (evidence + "\n\n" + step_evidence).strip()
                     set_span_output(
                         exec_span,
@@ -1244,7 +1095,7 @@ def run_house_chat(
             break
 
         # 3. Final answer synthesis
-        evidence = _render_evidence(all_calls)
+        evidence = render_evidence(all_calls, max_chars=8000)
         if tracker:
             tracker.start_step("response_synthesis", "Answer Synthesis")
         with trace_span(
@@ -1268,7 +1119,7 @@ def run_house_chat(
         # 4. Response validation (evidence-grounding)
         all_lc_messages: list = [
             HumanMessage(content=message),
-            *_tool_messages_from_calls(all_calls),
+            *tool_messages_from_calls(all_calls, id_prefix="house-agent"),
             AIMessage(content=raw_reply),
         ]
         artifacts = collect_artifacts()
@@ -1339,6 +1190,7 @@ def run_house_chat(
                     "answer_status": turn_status,
                     "outcome": answer_status.outcome(turn_status),
                     "tool_outcomes": [facts for _, result in all_calls if (facts := tool_result.facts(result))],
+                    "tool_names": [name for name, _ in all_calls],
                     "token_usage": token_usage,
                 },
             )

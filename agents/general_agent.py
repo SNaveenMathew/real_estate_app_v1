@@ -18,15 +18,25 @@ from __future__ import annotations
 
 import ast
 import re
-import inspect
-from typing import Any, Literal, Sequence
+from typing import Any, Literal
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_openai import ChatOpenAI
 from pydantic import BaseModel, Field
 
-from config import settings, LLM_STOP_SEQUENCES
+from config import settings
 from services.guardrails import OutlinesStructuredClient
+from agents.code_agent_runtime import (
+    build_chat_model,
+    build_structured_client,
+    clean_code,
+    execute_program,
+    extract_text,
+    messages_to_text,
+    render_evidence,
+    tool_messages_from_calls,
+    validate_program,
+)
 from agents.tools import (
     check_data_availability,
     get_database_schema,
@@ -68,34 +78,6 @@ APPROVED_FUNCTIONS = {
 }
 
 
-def _invoke_approved(name: str, function_obj, args: tuple[Any, ...], kwargs: dict[str, Any]):
-    """Invoke an approved application function robustly.
-
-    The Code Agent is instructed to emit keyword arguments, but local models can
-    occasionally emit positional arguments. Because the callable set is already
-    allow-listed, it is safe to normalize positional arguments here rather than
-    failing the entire chat turn.
-    """
-    if args:
-        if hasattr(function_obj, "args_schema"):
-            fields = list(getattr(function_obj.args_schema, "model_fields", {}).keys())
-        elif hasattr(function_obj, "func"):
-            fields = list(inspect.signature(function_obj.func).parameters.keys())
-        else:
-            fields = list(inspect.signature(function_obj).parameters.keys())
-
-        if len(args) > len(fields):
-            raise CodeAgentProgramError(f"Too many positional arguments for approved function '{name}'.")
-        for field, value in zip(fields, args):
-            if field in kwargs:
-                raise CodeAgentProgramError(f"Argument '{field}' was supplied both positionally and by keyword.")
-            kwargs[field] = value
-
-    if hasattr(function_obj, "invoke"):
-        return function_obj.invoke(kwargs)
-    return function_obj(**kwargs)
-
-
 def _get_data_availability_context() -> str:
     report, _ = schema.availability_report()
     # Datasets added on the Data page live in the same catalog; describe them here so the model knows
@@ -106,160 +88,27 @@ def _get_data_availability_context() -> str:
     return "[LIVE DATA AVAILABILITY]\n" + report + "\n[END LIVE DATA AVAILABILITY]"
 
 
-def _bounded_history(history: list[dict] | None, max_chars: int = 12000) -> list[dict]:
-    """Keep only a compact recent conversation context."""
-    items = list(history or [])
-    kept: list[dict] = []
-    total = 0
-    for item in reversed(items):
-        content = str(item.get("content") or "")
-        if kept and total + len(content) > max_chars:
-            break
-        kept.append({"role": item.get("role", "user"), "content": content})
-        total += len(content)
-    kept.reverse()
-    return kept
-
-
-def _messages_to_text(history: list[dict] | None, current_message: str) -> str:
-    lines = []
-    for item in _bounded_history(history):
-        role = item.get("role", "user").upper()
-        lines.append(f"{role}: {item.get('content', '')}")
-    lines.append(f"USER: {current_message}")
-    return "\n\n".join(lines)
-
-
-def _extract_text(resp: Any) -> str:
-    content = getattr(resp, "content", resp)
-    if isinstance(content, str):
-        return content.strip()
-    if isinstance(content, list):
-        parts = []
-        for item in content:
-            if isinstance(item, dict):
-                if item.get("type") == "text":
-                    parts.append(str(item.get("text", "")))
-            else:
-                parts.append(str(item))
-        return "".join(parts).strip()
-    return str(content).strip()
-
-
-def _clean_code(raw: str) -> str:
-    text = (raw or "").strip()
-    text = re.sub(r"^```(?:python)?\s*", "", text, flags=re.I)
-    text = re.sub(r"\s*```$", "", text)
-    return text.strip()
-
-
 class CodeAgentProgramError(ValueError):
     pass
 
 
 def _validate_program(source: str) -> ast.Module:
-    """Validate generated code as a tiny safe DSL over approved functions."""
-    if not source:
-        raise CodeAgentProgramError("Code agent returned empty code.")
-    if len(source) > CODE_AGENT_MAX_CHARS:
-        raise CodeAgentProgramError("Generated code exceeded the maximum size.")
-
-    from services.guardrails import CodeAgentGuardrail
-
-    guard_res = CodeAgentGuardrail.validate_code_program(
-        source, set(APPROVED_FUNCTIONS.keys()), max_chars=CODE_AGENT_MAX_CHARS
+    return validate_program(
+        source,
+        set(APPROVED_FUNCTIONS),
+        error_class=CodeAgentProgramError,
+        max_chars=CODE_AGENT_MAX_CHARS,
     )
-    if not guard_res.passed:
-        raise CodeAgentProgramError("; ".join(guard_res.reasons))
-
-    try:
-        tree = ast.parse(source, mode="exec")
-    except SyntaxError as exc:
-        raise CodeAgentProgramError(f"Generated code is invalid Python: {exc}") from exc
-
-    allowed_stmt = (ast.Assign, ast.Expr)
-    allowed_expr = (
-        ast.Call,
-        ast.Constant,
-        ast.Name,
-        ast.Dict,
-        ast.List,
-        ast.Tuple,
-        ast.keyword,
-    )
-
-    assigned_names: set[str] = set()
-    call_count = 0
-
-    for node in ast.walk(tree):
-        if isinstance(node, ast.stmt) and not isinstance(node, allowed_stmt):
-            raise CodeAgentProgramError(
-                f"Unsupported statement {type(node).__name__}; only assignments and function calls are allowed."
-            )
-
-        if isinstance(node, ast.Import | ast.ImportFrom | ast.Attribute | ast.Subscript | ast.Lambda):
-            raise CodeAgentProgramError(f"Unsupported expression {type(node).__name__}.")
-
-        if isinstance(node, ast.Assign):
-            if len(node.targets) != 1 or not isinstance(node.targets[0], ast.Name):
-                raise CodeAgentProgramError("Assignments must target one simple variable name.")
-            assigned_names.add(node.targets[0].id)
-
-        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
-            if node.id not in assigned_names and node.id not in APPROVED_FUNCTIONS:
-                raise CodeAgentProgramError(f"Unknown variable '{node.id}' in generated code.")
-
-        if isinstance(node, ast.Call):
-            call_count += 1
-            if not isinstance(node.func, ast.Name) or node.func.id not in APPROVED_FUNCTIONS:
-                raise CodeAgentProgramError("Generated code may call only approved application functions.")
-            if node.args:
-                raise CodeAgentProgramError("Use keyword arguments for application functions.")
-            for kw in node.keywords:
-                if kw.arg is None:
-                    raise CodeAgentProgramError("**kwargs are not allowed.")
-
-            # Prefer keyword arguments, but do not make a harmless local-model
-            # formatting deviation fatal. Positional arguments are normalized to
-            # the approved callable's declared parameter order during execution.
-
-        if isinstance(node, ast.Expr) and not isinstance(node.value, ast.Call):
-            raise CodeAgentProgramError("Only bare function-call expressions are allowed.")
-
-        if isinstance(node, ast.If | ast.For | ast.While | ast.Try | ast.With | ast.FunctionDef | ast.ClassDef):
-            raise CodeAgentProgramError("Control flow and definitions are not allowed in generated code.")
-
-    if call_count == 0:
-        raise CodeAgentProgramError("Generated code must call at least one approved application function.")
-    return tree
 
 
 def _execute_program(source: str) -> tuple[Any, list[tuple[str, Any]]]:
-    tree = _validate_program(source)
-    calls: list[tuple[str, Any]] = []
-
-    namespace: dict[str, Any] = {}
-    for name, fn in APPROVED_FUNCTIONS.items():
-
-        def make_wrapper(function_name: str, function_obj):
-            def wrapped(*args, **kwargs):
-                result = _invoke_approved(function_name, function_obj, args, kwargs)
-                calls.append((function_name, result))
-                return result
-
-            return wrapped
-
-        namespace[name] = make_wrapper(name, fn)
-
-    namespace["__builtins__"] = {}
-    exec(compile(tree, "<code-agent>", "exec"), namespace, namespace)
-
-    final_result = namespace.get("final_result")
-    if final_result is None and calls:
-        final_result = calls[-1][1]
-    if final_result is None:
-        raise CodeAgentProgramError("Generated code did not produce a result.")
-    return final_result, calls
+    return execute_program(
+        source,
+        APPROVED_FUNCTIONS,
+        error_class=CodeAgentProgramError,
+        max_chars=CODE_AGENT_MAX_CHARS,
+        filename="<code-agent>",
+    )
 
 
 CODE_AGENT_PROMPT = """You are the General Chat Code Agent for a real-estate application.
@@ -397,16 +246,7 @@ _response_agent: ChatOpenAI | None = None
 def _get_code_agent() -> ChatOpenAI:
     global _code_agent
     if _code_agent is None:
-        _code_agent = ChatOpenAI(
-            base_url=settings.llama_server_base_url,
-            api_key="not-needed",
-            model=settings.llama_server_model,
-            temperature=0.0,
-            max_tokens=min(getattr(settings, "agent_max_tokens", 2000), 1800),
-            timeout=settings.llm_request_timeout,
-            max_retries=settings.llm_max_retries,
-            stop=LLM_STOP_SEQUENCES,
-        )
+        _code_agent = build_chat_model(1800)
     return _code_agent
 
 
@@ -435,17 +275,7 @@ class GeneralActionIR(BaseModel):
 def _get_structured_code_agent() -> OutlinesStructuredClient:
     global _structured_code_agent
     if _structured_code_agent is None:
-        _structured_code_agent = OutlinesStructuredClient(
-            base_url=settings.llama_server_base_url,
-            api_key="not-needed",
-            model=settings.llama_server_model,
-            output_schema=GeneralActionIR,
-            temperature=0.0,
-            max_tokens=256,
-            timeout=settings.llm_request_timeout,
-            max_retries=settings.llm_max_retries,
-            stop=LLM_STOP_SEQUENCES,
-        )
+        _structured_code_agent = build_structured_client(GeneralActionIR)
     return _structured_code_agent
 
 
@@ -473,30 +303,8 @@ def _compile_action_ir(ir: GeneralActionIR, user_message: str, query_plan) -> st
 def _get_response_agent() -> ChatOpenAI:
     global _response_agent
     if _response_agent is None:
-        _response_agent = ChatOpenAI(
-            base_url=settings.llama_server_base_url,
-            api_key="not-needed",
-            model=settings.llama_server_model,
-            temperature=0.0,
-            max_tokens=min(getattr(settings, "agent_max_tokens", 2000), 1400),
-            timeout=settings.llm_request_timeout,
-            max_retries=settings.llm_max_retries,
-            stop=LLM_STOP_SEQUENCES,
-        )
+        _response_agent = build_chat_model(1400)
     return _response_agent
-
-
-def _tool_messages_from_calls(calls: list[tuple[str, Any]]) -> list[ToolMessage]:
-    messages = []
-    for index, (name, result) in enumerate(calls):
-        messages.append(
-            ToolMessage(
-                content=str(result),
-                tool_call_id=f"code-agent-{index}",
-                name=name,
-            )
-        )
-    return messages
 
 
 def _program_semantic_consistency_errors(source: str, user_message: str, query_plan) -> list[str]:
@@ -539,8 +347,6 @@ def _program_semantic_consistency_errors(source: str, user_message: str, query_p
         if table in text and table not in planned_tables:
             errors.append(f"Generated program introduced table '{table}' outside the metadata-derived plan.")
 
-    # If the plan names an explicit geography grain, the generated requirements
-    # must not substitute an unrelated source geography.
     return errors
 
 
@@ -567,10 +373,18 @@ def _generate_program(
         "MANDATORY STRUCTURED QUERY PLAN:\n" + query_plan.render(),
         "MANDATORY DATA MODEL RETRIEVAL:\n" + (data_model_context or "No targeted metadata retrieved."),
         CODE_AGENT_PROMPT,
-        "CONVERSATION CONTEXT:\n" + _messages_to_text(history, user_message),
+        "CONVERSATION CONTEXT:\n" + messages_to_text(history, user_message),
     ]
     if prior_evidence:
         prompt.append("EXECUTED EVIDENCE FROM A PREVIOUS STEP:\n" + prior_evidence[:12000])
+    try:
+        from services import preferences as user_preferences
+
+        preference_context = user_preferences.prompt_context()
+    except Exception:
+        preference_context = ""
+    if preference_context:
+        prompt.append(preference_context)
     prompt.append("Generate the next small Python program now.")
     try:
         response = llm_resilience.invoke(
@@ -583,7 +397,7 @@ def _generate_program(
         )
     except llm_resilience.ModelUnavailable:
         return _deterministic_program(user_message, query_plan)  # model down: degrade, do not fail
-    code = _clean_code(_extract_text(response))
+    code = clean_code(extract_text(response))
     if code:
         try:
             _validate_program(code)
@@ -597,8 +411,6 @@ def _generate_program(
             return code
         except Exception as first_exc:
             first_error = str(first_exc)
-        else:
-            first_error = ""
     else:
         first_error = "Code agent returned empty code."
 
@@ -653,7 +465,7 @@ def _generate_program(
         )
     except llm_resilience.ModelUnavailable:
         return _deterministic_program(user_message, query_plan)  # model down: degrade, do not fail
-    retry_code = _clean_code(_extract_text(retry))
+    retry_code = clean_code(extract_text(retry))
     if retry_code:
         try:
             _validate_program(retry_code)
@@ -680,16 +492,6 @@ def _deterministic_program(user_message: str, query_plan) -> str:
         "requirements='Answer the user request from the database; preserve the structured plan and documented relationships.', "
         f"plan={query_plan.render()!r})"
     )
-
-
-def _render_evidence(calls: list[tuple[str, Any]]) -> str:
-    chunks = []
-    for name, result in calls:
-        text = str(result)
-        if len(text) > 10000:
-            text = text[:10000] + "\n...[truncated]"
-        chunks.append(f"[{name}]\n{text}")
-    return "\n\n".join(chunks)
 
 
 def _extract_query_result_fallback(evidence: str) -> str:
@@ -723,7 +525,7 @@ def _extract_query_result_fallback(evidence: str) -> str:
 
 
 def _write_final_answer_with_model(user_message: str, history: list[dict] | None, evidence: str) -> str:
-    context = _messages_to_text(history, user_message)
+    context = messages_to_text(history, user_message)
     prompt = (
         FINAL_RESPONSE_PROMPT
         + "\n\nCONVERSATION:\n"
@@ -741,7 +543,7 @@ def _write_final_answer_with_model(user_message: str, history: list[dict] | None
         ],
         role="response_agent",
     )
-    answer = _extract_text(response)
+    answer = extract_text(response)
     if answer:
         return answer
 
@@ -760,7 +562,7 @@ def _write_final_answer_with_model(user_message: str, history: list[dict] | None
         ],
         role="response_agent",
     )
-    answer = _extract_text(retry)
+    answer = extract_text(retry)
     return answer or _extract_query_result_fallback(evidence)
 
 
@@ -978,9 +780,9 @@ def run_general_chat(
                 try:
                     final_result, calls = _execute_program(program)
                     all_calls.extend(calls)
-                    step_evidence = _render_evidence(calls)
+                    step_evidence = render_evidence(calls, max_chars=10000)
                     evidence = (evidence + "\n\n" + step_evidence).strip()
-                    all_tool_messages.extend(_tool_messages_from_calls(calls))
+                    all_tool_messages.extend(tool_messages_from_calls(calls, id_prefix="code-agent"))
                     set_span_output(
                         exec_span,
                         {
@@ -1025,7 +827,7 @@ def run_general_chat(
                     continue
             break
 
-        evidence = _render_evidence(all_calls)
+        evidence = render_evidence(all_calls, max_chars=10000)
         # The turn's CONCLUSION is its last call, not any earlier one: a step that failed and was recovered in the next
         # step must not still look like a non-answer.
         final_result = next((result for _, result in reversed(all_calls) if isinstance(result, str)), "")
@@ -1124,6 +926,8 @@ def run_general_chat(
                     "answer_status": ask.code if ask else evidence_status,
                     "outcome": answer_status.outcome(ask.code if ask else evidence_status),
                     "tool_outcomes": [facts for _, result in all_calls if (facts := tool_result.facts(result))],
+                    "tool_names": [name for name, _ in all_calls],
+                    "plan": planned.to_dict(),
                     "clarification": ask.to_dict() if ask else None,
                     "token_usage": token_usage,
                 },
