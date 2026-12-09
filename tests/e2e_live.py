@@ -16,9 +16,11 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import os
 import sys
 import textwrap
 import time
+from pathlib import Path
 
 import requests
 
@@ -26,6 +28,20 @@ parser = argparse.ArgumentParser()
 parser.add_argument("--base", default="http://localhost:8000")
 args, _ = parser.parse_known_args()
 BASE = args.base.rstrip("/")
+
+
+def _owner_headers() -> dict[str, str]:
+    token = os.environ.get("OWNER_TOKEN", "").strip()
+    if not token:
+        token_file = Path(__file__).resolve().parent.parent / "data" / ".owner_token"
+        try:
+            token = token_file.read_text(encoding="utf-8").strip()
+        except OSError:
+            token = ""
+    return {"Authorization": f"Bearer {token}"} if token else {}
+
+
+AUTH = _owner_headers()
 
 _GREEN = "\033[32m"
 _RED = "\033[31m"
@@ -379,7 +395,7 @@ check("status has 'tiers' field", "tiers" in status, f"keys: {list(status.keys()
 # ─── 18. Core app endpoints ──────────────────────────────────────────────────
 section("18. Core app endpoints")
 
-r = requests.get(f"{BASE}/api/houses")
+r = requests.get(f"{BASE}/api/houses", headers=AUTH)
 check(
     "GET /api/houses returns 200",
     r.status_code == 200,
@@ -493,7 +509,7 @@ check(
 section("20. House Chat — artifact contract (issue #5)")
 
 # Fetch any real house_id from the live server
-_r_houses = requests.get(f"{BASE}/api/houses")
+_r_houses = requests.get(f"{BASE}/api/houses", headers=AUTH)
 _house_id = None
 if _r_houses.status_code == 200:
     _features = _r_houses.json().get("features", [])
@@ -506,6 +522,7 @@ if _house_id:
     # Ask for NRI risk — get_nri_risk_data() always emits a chart artifact
     _r_chat = requests.post(
         f"{BASE}/api/house/{_house_id}/chat",
+        headers=AUTH,
         json={"message": "What is the FEMA risk rating for this home?", "history": []},
     )
     check(
@@ -540,6 +557,7 @@ section("21. General Chat — artifact contract (issue #5)")
 
 _r_gen = requests.post(
     f"{BASE}/api/chat",
+    headers=AUTH,
     json={"message": "Show me the average house price by city", "history": []},
 )
 check(
@@ -594,6 +612,7 @@ if r_cat.status_code == 200:
 if _house_id:
     _r_est = requests.post(
         f"{BASE}/api/house/{_house_id}/chat",
+        headers=AUTH,
         json={"message": "Can you estimate the price of this house using sales and ZHVI data?", "history": []},
     )
     check(

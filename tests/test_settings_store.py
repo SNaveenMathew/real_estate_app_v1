@@ -24,6 +24,7 @@ def test_commute_config_works_on_a_fresh_database(fresh_db):
     app = FastAPI()
     app.include_router(router)
     with TestClient(app) as client:
+        client.headers.update({"Authorization": "Bearer test-owner-token"})
         response = client.get("/api/commute/config")
 
     assert response.status_code == 200
@@ -75,6 +76,7 @@ def test_commute_house_endpoint_with_no_work_set(fresh_db):
     app = FastAPI()
     app.include_router(router)
     with TestClient(app) as client:
+        client.headers.update({"Authorization": "Bearer test-owner-token"})
         response = client.get("/api/commute/house/2443399f4a8a")
 
     assert response.status_code == 200

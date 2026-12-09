@@ -28,7 +28,9 @@ def client(reference_data, tmp_path, monkeypatch):
     monkeypatch.setattr(vs, "add_photo", lambda house_id, path, caption="": f"photo-{path.name}")
     import main
 
-    return TestClient(main.app)
+    client = TestClient(main.app)
+    client.headers.update({"Authorization": "Bearer test-owner-token"})
+    return client
 
 
 def _png_bytes() -> bytes:

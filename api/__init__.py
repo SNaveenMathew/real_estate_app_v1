@@ -1,3 +1,4 @@
+from api.auth import router as auth_router
 from api.houses import router as houses_router
 from api.chat import router as chat_router
 from api.bike import router as bike_router
@@ -12,6 +13,7 @@ from api.jobs import router as jobs_router
 from api.preferences import router as preferences_router
 
 __all__ = [
+    "auth_router",
     "houses_router",
     "chat_router",
     "bike_router",

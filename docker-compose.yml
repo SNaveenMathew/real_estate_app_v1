@@ -13,6 +13,9 @@ services:
     environment:
       - APP_HOST=0.0.0.0
       - APP_PORT=8000
+      - OWNER_TOKEN=${OWNER_TOKEN:-}
+      # The loopback-only frontend is the trusted proxy for token handoff.
+      - OWNER_TRUSTED_PROXY_HOSTS=frontend
       - LLAMA_SERVER_BASE_URL=http://host.docker.internal:8080/v1
       - OLLAMA_BASE_URL=http://host.docker.internal:11434
       - PHOENIX_ENABLED=true

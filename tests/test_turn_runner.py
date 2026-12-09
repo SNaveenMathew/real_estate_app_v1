@@ -244,7 +244,11 @@ def test_other_endpoints_stay_responsive_while_a_chat_turn_runs(app_module, monk
 
     async def main():
         transport = httpx.ASGITransport(app=app_module.app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
+        async with httpx.AsyncClient(
+            transport=transport,
+            base_url="http://t",
+            headers={"Authorization": "Bearer test-owner-token"},
+        ) as client:
             chat = asyncio.create_task(client.post("/api/chat", json={"message": "hello"}))
             await asyncio.sleep(0.1)
             t0 = time.perf_counter()
@@ -271,7 +275,11 @@ def test_the_endpoints_translate_failures_into_clear_http_errors(app_module, mon
 
     async def main():
         transport = httpx.ASGITransport(app=app_module.app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
+        async with httpx.AsyncClient(
+            transport=transport,
+            base_url="http://t",
+            headers={"Authorization": "Bearer test-owner-token"},
+        ) as client:
             return await client.post("/api/chat", json={"message": "hello"})
 
     resp = run(main())

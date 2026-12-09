@@ -24,7 +24,9 @@ def client(fresh_db, tmp_path, monkeypatch):
     monkeypatch.setattr(ob, "warm_vector_index", lambda: False)
     import main
 
-    return TestClient(main.app)
+    client = TestClient(main.app)
+    client.headers.update({"Authorization": "Bearer test-owner-token"})
+    return client
 
 
 @pytest.fixture()

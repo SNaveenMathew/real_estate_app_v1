@@ -15,19 +15,26 @@ pool because they read DuckDB (db/duckdb_store.py gives each thread its cursor).
     DELETE /api/preferences/fact/{key}   remove one fact
     DELETE /api/preferences              {include_confirmed?} -> forget learned memory; saved homes stay
     GET    /api/preferences/context      the exact confirmed-only prompt block
+
+Every route requires the owner bearer token (``api/auth.py``).
 """
 
 from __future__ import annotations
 
 import re
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
+from api.auth import require_owner
 from config import settings
 from services import preferences
 
-router = APIRouter(prefix="/api/preferences", tags=["preferences"])
+router = APIRouter(
+    prefix="/api/preferences",
+    tags=["preferences"],
+    dependencies=[Depends(require_owner)],
+)
 
 _FACT_KEY = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 _LAYER_KEY = re.compile(r"^[A-Za-z0-9_-]{1,64}$")

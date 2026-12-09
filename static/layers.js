@@ -322,11 +322,16 @@ const MapLayers = (() => {
     try {
       const body = { layer: name, on: true };
       if (typeof getSessionId === 'function') body.session_id = getSessionId();
-      fetch('/api/preferences/layer', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      }).catch(() => {});
+      (async () => {
+        const headers = window.AppAuth
+          ? await window.AppAuth.headers({ 'Content-Type': 'application/json' })
+          : { 'Content-Type': 'application/json' };
+        await fetch('/api/preferences/layer', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(body),
+        });
+      })().catch(() => {});
     } catch (_) { /* the map remains usable without the preference beacon */ }
   }
 

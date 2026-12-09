@@ -3,15 +3,16 @@
 from __future__ import annotations
 
 import traceback
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 
 from services import transit_routing
+from api.auth import require_owner
 from api.common import TransitRouteRequest
 
 router = APIRouter(tags=["transit"])
 
 
-@router.post("/api/transit/route")
+@router.post("/api/transit/route", dependencies=[Depends(require_owner)])
 async def get_transit_route(req: TransitRouteRequest):
     """Find a public transit route between place names or addresses."""
     try:

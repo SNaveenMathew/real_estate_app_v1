@@ -22,6 +22,7 @@ def client(reference_data, tmp_path, monkeypatch):
     import main
 
     with TestClient(main.app) as c:
+        c.headers.update({"Authorization": "Bearer test-owner-token"})
         yield c
 
 

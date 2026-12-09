@@ -7,6 +7,7 @@ so ``user_*`` tables are empty and no test can inherit another's decisions.
 from __future__ import annotations
 
 import json
+import socket
 from datetime import timedelta
 from types import SimpleNamespace
 
@@ -56,7 +57,9 @@ def _by_key(profile, key):
     return None
 
 
-def _add_house(conn, house_id, *, city="Pittsburgh", price=420000, beds=3, sqft=1500, walk=75, transit=55, favorite=False):
+def _add_house(
+    conn, house_id, *, city="Pittsburgh", price=420000, beds=3, sqft=1500, walk=75, transit=55, favorite=False
+):
     conn.execute(
         "INSERT OR REPLACE INTO houses (house_id, address, city, state, zip, price, beds, sqft, walk_score, transit_score, is_favorite) "
         "VALUES (?, ?, ?, 'PA', '15213', ?, ?, ?, ?, ?, ?)",
@@ -107,7 +110,13 @@ def test_house_chat_themes_and_tools_are_captured(fresh_db):
             agent_key="house:abc",
             session_id=session,
             turn_id=f"house-{i}",
-            plan={"semantic_keys": [], "required_tables": [], "filters": [], "entity_filters": [], "resolved_entities": []},
+            plan={
+                "semantic_keys": [],
+                "required_tables": [],
+                "filters": [],
+                "entity_filters": [],
+                "resolved_entities": [],
+            },
             metadata={
                 "tool_names": tools,
                 "tool_outcomes": [{"evidence": {"tables_queried": ["nri_tracts"]}}],
@@ -409,7 +418,10 @@ def test_purge_removes_only_old_evidence(fresh_db):
         user_id="owner",
         idempotency_key="old",
         kind="turn",
-        payload={"filter_keys": ["filter:city:pittsburgh"], "filter_values": {"filter:city:pittsburgh": ["Pittsburgh"]}},
+        payload={
+            "filter_keys": ["filter:city:pittsburgh"],
+            "filter_values": {"filter:city:pittsburgh": ["Pittsburgh"]},
+        },
         session_id="s-old",
         ts=old,
     )
@@ -435,14 +447,16 @@ def test_stale_patterns_stop_being_suggested_but_decisions_survive(fresh_db):
     assert _by_key(preferences.profile(), key)["status"] == "confirmed"
 
 
-def test_http_review_surface(fresh_db):
+def test_http_review_surface(fresh_db, monkeypatch):
     from api.preferences import router
 
+    monkeypatch.setattr(settings, "owner_token", "test-owner-token")
     for i in range(3):
         _turn(session=f"s{i % 2}", turn=f"t{i}")
     app = FastAPI()
     app.include_router(router)
     with TestClient(app) as client:
+        client.headers.update({"Authorization": "Bearer test-owner-token"})
         body = client.get("/api/preferences").json()
         assert body["enabled"] is True and body["suggested"]
         key = next(p["key"] for p in body["suggested"] if p["key"] == "filter:city:pittsburgh")
@@ -464,12 +478,194 @@ def test_http_review_surface(fresh_db):
         assert refreshed["rebuild"]["preferences"] >= 1
 
         assert client.post("/api/preferences/layer", json={"layer": "crime", "on": False}).json()["recorded"] is False
-        assert client.post("/api/preferences/layer", json={"layer": "crime", "session_id": "s3"}).json()["recorded"] is True
+        assert (
+            client.post("/api/preferences/layer", json={"layer": "crime", "session_id": "s3"}).json()["recorded"]
+            is True
+        )
         # One observation per layer per day: repeated toggles are not new evidence.
-        assert client.post("/api/preferences/layer", json={"layer": "crime", "session_id": "s3"}).json()["recorded"] is False
+        assert (
+            client.post("/api/preferences/layer", json={"layer": "crime", "session_id": "s3"}).json()["recorded"]
+            is False
+        )
 
         cleared = client.request("DELETE", "/api/preferences", json={"include_confirmed": True}).json()
         assert cleared["stats"]["signals"] == 0 and cleared["confirmed"] == []
+
+
+def test_preference_routes_require_the_owner_token(fresh_db, monkeypatch):
+    from api.preferences import router
+
+    monkeypatch.setattr(settings, "owner_token", "secret-token")
+    app = FastAPI()
+    app.include_router(router)
+    with TestClient(app) as client:
+        assert client.get("/api/preferences").status_code == 401
+        wrong = client.get("/api/preferences", headers={"Authorization": "Bearer wrong"})
+        assert wrong.status_code == 401 and wrong.headers["www-authenticate"] == "Bearer"
+        valid = client.get("/api/preferences", headers={"Authorization": "Bearer secret-token"})
+        assert valid.status_code == 200
+
+
+def test_personal_routes_require_the_owner_token(reference_data):
+    from api.bike import router as bike_router
+    from api.chat import router as chat_router
+    from api.commute import router as commute_router
+    from api.houses import router as houses_router
+    from api.transit import router as transit_router
+
+    app = FastAPI()
+    for router in (houses_router, commute_router, chat_router, bike_router, transit_router):
+        app.include_router(router)
+    auth = {"Authorization": "Bearer test-owner-token"}
+    with TestClient(app) as client:
+        assert client.get("/api/houses").status_code == 401
+        assert client.get("/api/house/h1").status_code == 401
+        assert client.get("/api/house/h1/documents").status_code == 401
+        assert client.post("/api/house/h1/favorite").status_code == 401
+        assert client.put("/api/house/h1/description", json={"text": "x"}).status_code == 401
+        assert client.put("/api/commute/work", json={}).status_code == 401
+        assert client.post("/api/commute/refresh", json={}).status_code == 401
+        assert client.post("/api/chat", json={"message": "hi"}).status_code == 401
+        assert client.post("/api/house/h1/chat", json={"message": "hi"}).status_code == 401
+        assert client.post("/api/bike/route", json={"start": "a", "end": "b"}).status_code == 401
+        assert client.post("/api/transit/route", json={"start": "a", "end": "b"}).status_code == 401
+
+        assert client.get("/api/houses", headers=auth).status_code == 200
+        assert client.post("/api/house/h1/favorite", headers=auth).status_code == 200
+
+
+def test_ui_config_rejects_a_remote_x_real_ip_spoof(fresh_db, monkeypatch):
+    from api.auth import router
+
+    monkeypatch.setattr(settings, "owner_token", "local-token")
+    app = FastAPI()
+    app.include_router(router)
+    with TestClient(app, client=("203.0.113.9", 50000)) as client:
+        # A remote peer cannot become local by setting a forwarding header.
+        remote = client.get(
+            "/api/ui-config",
+            headers={"Host": "127.0.0.1", "X-Real-IP": "127.0.0.1"},
+        )
+        assert remote.status_code == 403
+    with TestClient(app, client=("127.0.0.1", 50000)) as client:
+        local = client.get("/api/ui-config", headers={"Host": "127.0.0.1"})
+        assert local.status_code == 200 and local.json()["ownerToken"] == "local-token"
+        assert local.headers["cache-control"] == "no-store"
+
+
+def test_ui_config_trusts_only_the_configured_proxy_peer(fresh_db, monkeypatch):
+    from api.auth import router
+
+    monkeypatch.setattr(settings, "owner_token", "local-token")
+    monkeypatch.setattr(settings, "owner_trusted_proxy_hosts", "frontend")
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda *args, **kwargs: [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("198.51.100.10", 0))],
+    )
+    app = FastAPI()
+    app.include_router(router)
+    with TestClient(app, client=("198.51.100.10", 50000)) as client:
+        trusted_proxy = client.get("/api/ui-config", headers={"Host": "127.0.0.1"})
+        assert trusted_proxy.status_code == 200
+        assert trusted_proxy.json()["ownerToken"] == "local-token"
+    with TestClient(app, client=("203.0.113.9", 50000)) as client:
+        spoofed_remote = client.get(
+            "/api/ui-config",
+            headers={"Host": "127.0.0.1", "X-Real-IP": "127.0.0.1"},
+        )
+        assert spoofed_remote.status_code == 403
+
+
+def test_ui_config_proxy_peer_cannot_bypass_host_or_fetch_checks(fresh_db, monkeypatch):
+    from api.auth import router
+
+    monkeypatch.setattr(settings, "owner_token", "local-token")
+    monkeypatch.setattr(settings, "owner_trusted_proxy_hosts", "frontend")
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda *args, **kwargs: [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("198.51.100.10", 0))],
+    )
+    app = FastAPI()
+    app.include_router(router)
+    with TestClient(app, client=("198.51.100.10", 50000)) as client:
+        allowed = client.get("/api/ui-config", headers={"Host": "127.0.0.1"})
+        assert allowed.status_code == 200
+        foreign_host = client.get("/api/ui-config", headers={"Host": "rebind.example"})
+        assert foreign_host.status_code == 403
+        cross_site = client.get(
+            "/api/ui-config",
+            headers={"Host": "127.0.0.1", "Sec-Fetch-Site": "cross-site"},
+        )
+        assert cross_site.status_code == 403
+
+
+def test_ui_config_rejects_a_foreign_host_name_that_resolves_to_loopback(fresh_db, monkeypatch):
+    from api.auth import router
+
+    monkeypatch.setattr(settings, "owner_token", "local-token")
+    app = FastAPI()
+    app.include_router(router)
+    with TestClient(app, client=("127.0.0.1", 50000)) as client:
+        rebound = client.get("/api/ui-config", headers={"Host": "rebind.example"})
+        assert rebound.status_code == 403
+        for host in ("localhost", "127.0.0.1", "[::1]"):
+            local = client.get("/api/ui-config", headers={"Host": host})
+            assert local.status_code == 200 and local.json()["ownerToken"] == "local-token"
+
+
+def test_ui_config_rejects_a_cross_site_fetch_from_a_loopback_peer(fresh_db, monkeypatch):
+    from api.auth import router
+
+    monkeypatch.setattr(settings, "owner_token", "local-token")
+    app = FastAPI()
+    app.include_router(router)
+    with TestClient(app, client=("127.0.0.1", 50000)) as client:
+        hostile_page = client.get(
+            "/api/ui-config",
+            headers={
+                "Host": "127.0.0.1",
+                "Origin": "https://evil.example",
+                "Sec-Fetch-Site": "cross-site",
+                "X-Real-IP": "127.0.0.1",
+            },
+        )
+        assert hostile_page.status_code == 403
+        same_site = client.get(
+            "/api/ui-config",
+            headers={"Host": "127.0.0.1", "Sec-Fetch-Site": "same-site"},
+        )
+        assert same_site.status_code == 403
+        same_origin = client.get(
+            "/api/ui-config",
+            headers={
+                "Host": "127.0.0.1",
+                "Origin": "http://127.0.0.1",
+                "Sec-Fetch-Site": "same-origin",
+            },
+        )
+        assert same_origin.status_code == 200
+        different_port = client.get(
+            "/api/ui-config",
+            headers={
+                "Host": "127.0.0.1",
+                "Origin": "http://127.0.0.1:5000",
+                "Sec-Fetch-Site": "same-origin",
+            },
+        )
+        assert different_port.status_code == 403
+
+
+def test_app_has_no_wildcard_cors(fresh_db):
+    import main
+
+    with TestClient(main.app, client=("127.0.0.1", 50000)) as client:
+        local = client.get("/api/ui-config", headers={"Host": "127.0.0.1"})
+        assert local.status_code == 200 and local.json()["ownerToken"]
+        response = client.get("/api/preferences", headers={"Origin": "https://example.test"})
+        assert response.status_code == 401
+        assert "access-control-allow-origin" not in response.headers
 
 
 def test_profile_payload_is_json_serializable(fresh_db):

@@ -46,7 +46,11 @@ def test_a_slow_db_handler_leaves_the_loop_free_for_other_requests(app, monkeypa
         ready: dict[str, float] = {}
         started = time.perf_counter()
 
-        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        async with httpx.AsyncClient(
+            transport=transport,
+            base_url="http://test",
+            headers={"Authorization": "Bearer test-owner-token"},
+        ) as client:
 
             async def fetch(name: str, url: str) -> int:
                 response = await client.get(url)

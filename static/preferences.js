@@ -26,9 +26,10 @@ const PreferencesUI = (() => {
   };
 
   async function api(path = '', options = {}) {
+    const auth = window.AppAuth ? await window.AppAuth.headers() : {};
     const response = await fetch('/api/preferences' + path, {
-      headers: { 'Content-Type': 'application/json' },
       ...options,
+      headers: { 'Content-Type': 'application/json', ...auth, ...(options.headers || {}) },
     });
     if (!response.ok) {
       let detail = response.statusText;
@@ -44,6 +45,69 @@ const PreferencesUI = (() => {
   function overlay() { return document.getElementById('prefs-overlay'); }
   function bodyEl() { return document.getElementById('prefs-body'); }
   function badgeEl() { return document.getElementById('prefs-count'); }
+  function tokenInputEl() { return document.getElementById('prefs-token'); }
+  function accessStatusEl() { return document.getElementById('prefs-access-status'); }
+
+  function loadError(error) {
+    const message = String((error && error.message) || error);
+    return /owner token required/i.test(message)
+      ? 'Enter the owner token above to open your preferences.'
+      : 'Could not load preferences: ' + message;
+  }
+
+  async function updateAccess() {
+    const status = accessStatusEl();
+    const clear = document.getElementById('prefs-token-clear');
+    if (!status) return;
+    const value = window.AppAuth ? await window.AppAuth.token() : '';
+    const manual = Boolean(window.AppAuth && window.AppAuth.hasManualToken && window.AppAuth.hasManualToken());
+    if (!value) {
+      status.textContent = 'Token needed.';
+      status.className = 'prefs-access-status needed';
+    } else if (manual) {
+      status.textContent = 'Token saved for this tab.';
+      status.className = 'prefs-access-status ready';
+    } else {
+      status.textContent = 'Token active automatically.';
+      status.className = 'prefs-access-status ready';
+    }
+    if (clear) clear.hidden = !manual;
+  }
+
+  async function saveToken() {
+    const input = tokenInputEl();
+    if (!input || !window.AppAuth) return;
+    const value = input.value.trim();
+    if (!value) {
+      const status = accessStatusEl();
+      if (status) {
+        status.textContent = 'Paste a token first.';
+        status.className = 'prefs-access-status needed';
+      }
+      input.focus();
+      return;
+    }
+    window.AppAuth.setToken(value);
+    input.value = '';
+    await updateAccess();
+    try {
+      await load();
+    } catch (error) {
+      bodyEl().replaceChildren(empty(loadError(error)));
+    }
+  }
+
+  async function clearToken() {
+    if (window.AppAuth) window.AppAuth.clearToken();
+    const input = tokenInputEl();
+    if (input) input.value = '';
+    await updateAccess();
+    try {
+      await load();
+    } catch (error) {
+      bodyEl().replaceChildren(empty(loadError(error)));
+    }
+  }
 
   function pretty(key) {
     return String(key || '').replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
@@ -328,9 +392,10 @@ const PreferencesUI = (() => {
     if (!layer) return;
     layer.hidden = false;
     tab = 'suggested';
+    updateAccess();
     render();
     load().catch(error => {
-      bodyEl().replaceChildren(empty('Could not load preferences: ' + error.message));
+      bodyEl().replaceChildren(empty(loadError(error)));
     });
   }
 
@@ -348,6 +413,14 @@ const PreferencesUI = (() => {
     document.getElementById('prefs-close')?.addEventListener('click', close);
     document.getElementById('prefs-refresh')?.addEventListener('click', refresh);
     document.getElementById('prefs-forget')?.addEventListener('click', forgetAll);
+    document.getElementById('prefs-token-save')?.addEventListener('click', saveToken);
+    document.getElementById('prefs-token-clear')?.addEventListener('click', clearToken);
+    document.getElementById('prefs-token')?.addEventListener('keydown', event => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        saveToken();
+      }
+    });
     layer.addEventListener('click', event => { if (event.target === layer) close(); });
     document.addEventListener('keydown', event => {
       if (event.key === 'Escape' && !layer.hidden) close();

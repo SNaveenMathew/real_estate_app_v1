@@ -1,4 +1,10 @@
-"""HTTP API endpoints for General Chat and House Chat agents."""
+"""HTTP API endpoints for General Chat and House Chat agents.
+
+The two POST routes require the owner token because they write session memory
+and preference signals. The progress and status routes stay open: they write
+nothing personal, and the browser's EventSource cannot send an Authorization
+header.
+"""
 
 from __future__ import annotations
 
@@ -6,8 +12,10 @@ import asyncio
 import json
 import sys
 import traceback
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
+
+from api.auth import require_owner
 
 import db.duckdb_store as store
 import db.vector_store as vs
@@ -62,7 +70,7 @@ def _seed_progress(turn_id: str | None, steps) -> None:
         turn_progress.create_progress_tracker(turn_id, default_steps=list(steps))
 
 
-@router.post("/api/house/{house_id}/chat")
+@router.post("/api/house/{house_id}/chat", dependencies=[Depends(require_owner)])
 async def house_chat(house_id: str, req: ChatRequest):
     """Chat with the house-specific agent."""
     house = store.get_house(house_id)
@@ -121,7 +129,7 @@ async def house_chat(house_id: str, req: ChatRequest):
     }
 
 
-@router.post("/api/chat")
+@router.post("/api/chat", dependencies=[Depends(require_owner)])
 async def general_chat(req: ChatRequest):
     """General chat — cross-house, MSA, national risk questions."""
     history = session_memory.history_or(req.history, req.session_id, "general")

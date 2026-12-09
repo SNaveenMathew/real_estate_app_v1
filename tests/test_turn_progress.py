@@ -26,6 +26,7 @@ from api.chat import router
 test_app = FastAPI()
 test_app.include_router(router)
 client = TestClient(test_app)
+client.headers.update({"Authorization": "Bearer test-owner-token"})
 
 
 def _texts(tracker: TurnProgressTracker) -> list[str]:
@@ -374,12 +375,12 @@ def test_house_chat_turn_registers_the_house_plan(monkeypatch):
     monkeypatch.setattr(duck_store, "get_house", lambda house_id: {"house_id": house_id} if house_id == "h1" else None)
     seen: dict = {}
 
-    def fake_house_chat(house_id, message, history):
+    def fake_house_chat(house_id, message, history, **kwargs):
         from agents.turn_progress import get_current_tracker
 
         tracker = get_current_tracker()
         seen["formatted"] = tracker.format_steps() if tracker else None
-        return "ok", [{"role": "assistant", "content": "ok"}], []
+        return "ok", [{"role": "assistant", "content": "ok"}], [], {}
 
     monkeypatch.setattr(api_chat, "run_house_chat", fake_house_chat)
     tid = "route_house_plan_turn"

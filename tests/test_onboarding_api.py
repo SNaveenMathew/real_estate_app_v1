@@ -52,7 +52,9 @@ def client(reference_data, tmp_path, monkeypatch):
     monkeypatch.setattr(ob, "warm_vector_index", lambda: False)  # no Chroma/Ollama in unit tests
     import main
 
-    return TestClient(main.app)
+    client = TestClient(main.app)
+    client.headers.update({"Authorization": "Bearer test-owner-token"})
+    return client
 
 
 def _upload(client, path, name=None):

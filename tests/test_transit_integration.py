@@ -28,6 +28,7 @@ pytestmark = pytest.mark.integration
 @pytest.fixture(scope="module")
 def client():
     with TestClient(app) as c:
+        c.headers.update({"Authorization": "Bearer test-owner-token"})
         yield c
 
 

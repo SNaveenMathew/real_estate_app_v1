@@ -38,6 +38,25 @@
 }
 .prefs-close:hover { background: rgba(255, 255, 255, .14); }
 
+.prefs-access {
+  padding: 11px 20px 10px;
+  background: #fff; border-bottom: 1px solid #e6e9f1;
+}
+.prefs-access-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.prefs-access-title { font-size: 11px; font-weight: 800; letter-spacing: .35px; text-transform: uppercase; color: #5d657c; }
+.prefs-access-status { font-size: 11px; font-weight: 700; color: #8a90a6; }
+.prefs-access-status.ready { color: #24784c; }
+.prefs-access-status.needed { color: #b53b3b; }
+.prefs-access-row { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+.prefs-access-input {
+  flex: 1 1 auto; min-width: 0; padding: 7px 9px;
+  border: 1px solid #d7deee; border-radius: 8px;
+  color: #222b41; font-size: 12px; background: #fbfbfe;
+}
+.prefs-access-input:focus { outline: 2px solid #b9c7e8; outline-offset: 1px; border-color: #8aa9e8; }
+.prefs-access-note { margin-top: 6px; font-size: 11px; line-height: 1.45; color: #8a90a6; }
+.prefs-access [hidden] { display: none; }
+
 .prefs-tabs {
   display: flex; gap: 2px; padding: 0 14px;
   background: #f7f8fc; border-bottom: 1px solid #e6e9f1;
@@ -128,6 +147,9 @@
   .prefs-overlay { padding: 0; }
   .prefs-modal { max-height: 100vh; height: 100vh; border-radius: 0; }
   .prefs-header { padding: 16px; }
+  .prefs-access { padding: 10px 14px; }
+  .prefs-access-row { flex-wrap: wrap; }
+  .prefs-access-input { flex-basis: 100%; }
   .prefs-body { padding: 14px; }
   .prefs-footer { padding: 10px 14px; flex-wrap: wrap; }
 }

@@ -24,7 +24,7 @@
   <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
 
   <link rel="stylesheet" href="/static/style.css?v=5" />
-  <link rel="stylesheet" href="/static/preferences.css?v=1" />
+  <link rel="stylesheet" href="/static/preferences.css?v=2" />
 </head>
 <body>
 
@@ -197,6 +197,18 @@
       </div>
       <button class="prefs-close" id="prefs-close" title="Close preferences" aria-label="Close preferences">✕</button>
     </header>
+    <section class="prefs-access" aria-labelledby="prefs-access-title">
+      <div class="prefs-access-head">
+        <span class="prefs-access-title" id="prefs-access-title">Owner token</span>
+        <span class="prefs-access-status" id="prefs-access-status">Checking…</span>
+      </div>
+      <div class="prefs-access-row">
+        <input class="prefs-access-input" id="prefs-token" type="password" autocomplete="off" spellcheck="false" placeholder="Paste the owner token" aria-label="Owner token" />
+        <button class="prefs-btn primary" id="prefs-token-save" type="button">Use token</button>
+        <button class="prefs-btn quiet" id="prefs-token-clear" type="button" hidden>Clear</button>
+      </div>
+      <div class="prefs-access-note">This computer fills the token in automatically. On another device, paste the owner token from OWNER_TOKEN or data/.owner_token. It is kept for this browser tab only. Reload the page if the map did not load.</div>
+    </section>
     <nav class="prefs-tabs" aria-label="Preference sections">
       <button class="prefs-tab active" data-ptab="suggested" type="button">Suggested</button>
       <button class="prefs-tab" data-ptab="confirmed" type="button">Confirmed</button>
@@ -218,9 +230,10 @@
 
 
 <script src="/static/sanitize.js?v=1"></script>
-<script src="/static/app.js?v=6"></script>
+<script src="/static/api-auth.js?v=2"></script>
+<script src="/static/app.js?v=7"></script>
 <script src="/static/commute.js?v=1"></script>
 <script src="/static/layers.js?v=1"></script>
-<script src="/static/preferences.js?v=1"></script>
+<script src="/static/preferences.js?v=2"></script>
 </body>
 </html>

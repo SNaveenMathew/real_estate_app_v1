@@ -12,7 +12,6 @@ import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
@@ -28,6 +27,7 @@ from observability import (
 
 # Segmented API routers
 from api import (
+    auth_router,
     houses_router,
     chat_router,
     bike_router,
@@ -102,13 +102,8 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+# No CORS middleware: the bundled UI is same-origin (`connect-src 'self'`) and the
+# personal routes require a bearer token. A cross-origin page must not call this API.
 
 # Most of the JSON this service returns is GeoJSON: /api/houses was 1.51 MB uncompressed for
 # 323 properties, and a map layer or choropleth is 50-245 KB. JSON repeats its keys on every
@@ -119,6 +114,7 @@ app.add_middleware(GZipMiddleware, minimum_size=1024)
 settings.uploads_dir.mkdir(parents=True, exist_ok=True)
 
 # Register modular service routers
+app.include_router(auth_router)
 app.include_router(houses_router)
 app.include_router(chat_router)
 app.include_router(bike_router)
@@ -162,7 +158,16 @@ if static_dir.exists() and static_dir.is_dir():
         )
 
     _STATIC_VER = _asset_version(
-        ("sanitize.js", "app.js", "commute.js", "layers.js", "preferences.js", "style.css", "preferences.css")
+        (
+            "sanitize.js",
+            "api-auth.js",
+            "app.js",
+            "commute.js",
+            "layers.js",
+            "preferences.js",
+            "style.css",
+            "preferences.css",
+        )
     )
 
     @app.get("/data", response_class=HTMLResponse)

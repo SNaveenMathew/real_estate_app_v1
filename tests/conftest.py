@@ -33,6 +33,25 @@ TRACTS = [
 ]
 
 
+TEST_OWNER_TOKEN = "test-owner-token"
+
+
+@pytest.fixture(autouse=True)
+def _owner_token(monkeypatch):
+    """Every test uses one known token, so protected routes can be called explicitly."""
+    from api import auth
+    from config import settings
+
+    monkeypatch.setattr(settings, "owner_token", TEST_OWNER_TOKEN)
+    monkeypatch.setattr(auth, "_cached_token", None)
+    monkeypatch.setattr(auth, "_cached_key", None)
+
+
+@pytest.fixture()
+def owner_auth():
+    return {"Authorization": f"Bearer {TEST_OWNER_TOKEN}"}
+
+
 @pytest.fixture(autouse=True)
 def _cache_off_by_default(monkeypatch):
     """The result cache (services/cache.py) is a performance layer with its own tests (tests/test_cache.py).

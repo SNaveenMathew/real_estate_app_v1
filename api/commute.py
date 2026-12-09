@@ -8,6 +8,9 @@
     GET    /api/commute/house/{id}      one house's estimates
     GET    /api/commute/summary         every fresh estimate (drives the map layer)
 
+Every route requires the owner token: the work location and commute estimates
+are personal data, not shared catalog data.
+
 Threading: the read/write handlers are plain ``def`` and run in FastAPI's worker pool (each thread gets
 its own DuckDB cursor, db/duckdb_store.py), so the Commute tab never stalls the map. The two handlers
 that stay ``async`` do so because they schedule the background compute job on the running loop (or, for
@@ -19,13 +22,14 @@ from __future__ import annotations
 
 import asyncio
 
-from fastapi import APIRouter, Body, HTTPException
+from fastapi import APIRouter, Body, Depends, HTTPException
 
 import db.duckdb_store as store
+from api.auth import require_owner
 from services import commute
 from services import preferences as user_preferences
 
-router = APIRouter(prefix="/api/commute", tags=["commute"])
+router = APIRouter(prefix="/api/commute", tags=["commute"], dependencies=[Depends(require_owner)])
 
 
 @router.get("/config")

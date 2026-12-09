@@ -37,7 +37,10 @@ const CommuteUI = (() => {
     return n;
   }
   async function api(path, opts) {
-    const r = await fetch('/api/commute' + path, opts);
+    const auth = window.AppAuth ? await window.AppAuth.headers() : {};
+    const options = Object.assign({}, opts || {});
+    options.headers = Object.assign({}, auth, (opts && opts.headers) || {});
+    const r = await fetch('/api/commute' + path, options);
     let body = null;
     try { body = await r.json(); } catch (_) { /* no body */ }
     if (!r.ok) throw new Error((body && body.detail) || `${r.status} ${r.statusText}`);

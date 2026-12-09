@@ -14,9 +14,10 @@ import json
 import uuid
 from pathlib import Path
 
-from fastapi import APIRouter, File, Form, HTTPException, Request, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.encoders import jsonable_encoder
 
+from api.auth import require_owner
 from api.common import safe_dict, DocumentRequest
 from api.uploads import sanitize_filename, save_stream, sniff_image_extension
 from config import settings
@@ -27,7 +28,7 @@ from services import preferences as user_preferences
 router = APIRouter(tags=["houses"])
 
 
-@router.get("/api/houses")
+@router.get("/api/houses", dependencies=[Depends(require_owner)])
 def get_houses(
     request: Request,
     west: float | None = None,
@@ -83,7 +84,7 @@ def get_houses(
     return Response(content=body, media_type="application/json", headers=headers)
 
 
-@router.get("/api/house/{house_id}")
+@router.get("/api/house/{house_id}", dependencies=[Depends(require_owner)])
 def get_house(house_id: str):
     house = store.get_house(house_id)
     if not house:
@@ -103,7 +104,7 @@ def get_house(house_id: str):
     return {"house": house, "documents": docs, "nri": nri, "history": history}
 
 
-@router.post("/api/house/{house_id}/favorite")
+@router.post("/api/house/{house_id}/favorite", dependencies=[Depends(require_owner)])
 def toggle_favorite(house_id: str):
     """Toggle the favorite status of a house."""
     house = store.get_house(house_id)
@@ -117,7 +118,7 @@ def toggle_favorite(house_id: str):
     return {"house_id": house_id, "is_favorite": new_val}
 
 
-@router.put("/api/house/{house_id}/description")
+@router.put("/api/house/{house_id}/description", dependencies=[Depends(require_owner)])
 def update_description(house_id: str, req: DocumentRequest):
     """Replace the single stored description for a house."""
     house = store.get_house(house_id)
@@ -129,7 +130,7 @@ def update_description(house_id: str, req: DocumentRequest):
     return {"status": "saved", "doc_id": doc_id}
 
 
-@router.delete("/api/house/{house_id}/description")
+@router.delete("/api/house/{house_id}/description", dependencies=[Depends(require_owner)])
 def delete_description(house_id: str):
     """Delete the stored description for a house."""
     house = store.get_house(house_id)
@@ -142,14 +143,14 @@ def delete_description(house_id: str):
     return {"status": "deleted"}
 
 
-@router.get("/api/house/{house_id}/description")
+@router.get("/api/house/{house_id}/description", dependencies=[Depends(require_owner)])
 def get_description_endpoint(house_id: str):
     """Get the stored description for a house."""
     desc = vs.get_description(house_id)
     return {"description": desc}
 
 
-@router.post("/api/house/{house_id}/photo")
+@router.post("/api/house/{house_id}/photo", dependencies=[Depends(require_owner)])
 def upload_photo(
     house_id: str,
     file: UploadFile = File(...),
@@ -186,7 +187,7 @@ def upload_photo(
     return {"status": "uploaded", "doc_id": doc_id, "path": str(dest)}
 
 
-@router.get("/api/house/{house_id}/documents")
+@router.get("/api/house/{house_id}/documents", dependencies=[Depends(require_owner)])
 def get_documents(house_id: str):
     docs = vs.get_house_documents(house_id)
     return {"documents": docs}

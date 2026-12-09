@@ -30,6 +30,7 @@ venv*/
 # Environment files
 .env
 .env.local
+.owner_token
 
 # IDE/editor
 .vscode/

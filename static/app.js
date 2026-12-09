@@ -99,9 +99,15 @@ function makeIcon(status, selected = false, isFavorite = false, houseId = null) 
   });
 }
 
+/* ── Owner token for the personal routes ────────────────────────────── */
+async function ownerHeaders(extra) {
+  return window.AppAuth ? window.AppAuth.headers(extra) : Object.assign({}, extra || {});
+}
+
 /* ── Load houses ─────────────────────────────────────────────────────── */
 async function loadHouses() {
-  const resp = await fetch('/api/houses');
+  const resp = await fetch('/api/houses', { headers: await ownerHeaders() });
+  if (!resp.ok) throw new Error(`${resp.status} ${resp.statusText}`);
   const geojson = await resp.json();
 
   if (!geojson.features || geojson.features.length === 0) {
@@ -166,7 +172,7 @@ async function selectHouse(houseId) {
 
   // Load full details
   try {
-    const resp = await fetch(`/api/house/${houseId}`);
+    const resp = await fetch(`/api/house/${houseId}`, { headers: await ownerHeaders() });
     const data = await resp.json();
     renderDetails(data.house, data.nri);
     renderRisk(data.nri);
@@ -185,7 +191,7 @@ async function selectHouse(houseId) {
 
   // Load description separately
   try {
-    const descResp = await fetch(`/api/house/${houseId}/description`);
+    const descResp = await fetch(`/api/house/${houseId}/description`, { headers: await ownerHeaders() });
     const descData = await descResp.json();
     renderDescription(descData.description);
   } catch (e) {
@@ -481,10 +487,10 @@ document.getElementById('btn-save-desc').addEventListener('click', async () => {
   try {
     await fetch(`/api/house/${state.selectedHouseId}/description`, {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
+      headers: await ownerHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ text, doc_type: 'description' }),
     });
-    const resp = await fetch(`/api/house/${state.selectedHouseId}/description`);
+    const resp = await fetch(`/api/house/${state.selectedHouseId}/description`, { headers: await ownerHeaders() });
     const data = await resp.json();
     renderDescription(data.description);
     hideDescEditMode();
@@ -497,7 +503,7 @@ document.getElementById('btn-delete-desc').addEventListener('click', async () =>
   if (!state.selectedHouseId) return;
   if (!confirm('Delete the saved description?')) return;
   try {
-    await fetch(`/api/house/${state.selectedHouseId}/description`, { method: 'DELETE' });
+    await fetch(`/api/house/${state.selectedHouseId}/description`, { method: 'DELETE', headers: await ownerHeaders() });
     renderDescription(null);
     updateStatsBadge();
   } catch (e) { alert('Delete failed: ' + e.message); }
@@ -534,7 +540,7 @@ document.querySelectorAll('.tab').forEach(tab => {
 document.getElementById('btn-favorite').addEventListener('click', async () => {
   if (!state.selectedHouseId) return;
   try {
-    const resp = await fetch(`/api/house/${state.selectedHouseId}/favorite`, { method: 'POST' });
+    const resp = await fetch(`/api/house/${state.selectedHouseId}/favorite`, { method: 'POST', headers: await ownerHeaders() });
     const data = await resp.json();
     const isFav = data.is_favorite;
 
@@ -719,7 +725,7 @@ async function sendHouseMessage() {
     const history = state.houseChatHistory[state.selectedHouseId] || [];
     const resp = await fetch(`/api/house/${state.selectedHouseId}/chat`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: await ownerHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ message: msg, history, turn_id: turnId, session_id: getSessionId() }),
     });
     const data = await resp.json();
@@ -733,7 +739,7 @@ async function sendHouseMessage() {
 
     // Refresh description display if auto-saved
     if (data.auto_saved) {
-      const descResp = await fetch(`/api/house/${state.selectedHouseId}/description`);
+      const descResp = await fetch(`/api/house/${state.selectedHouseId}/description`, { headers: await ownerHeaders() });
       const descData = await descResp.json();
       renderDescription(descData.description);
       updateStatsBadge();
@@ -767,12 +773,12 @@ document.getElementById('btn-upload-photo').addEventListener('click', async () =
 
   try {
     await fetch(`/api/house/${state.selectedHouseId}/photo`, {
-      method: 'POST', body: formData,
+      method: 'POST', body: formData, headers: await ownerHeaders(),
     });
     fileInput.value = '';
     document.getElementById('photo-caption').value = '';
     // Refresh photos
-    const detailResp = await fetch(`/api/house/${state.selectedHouseId}`);
+    const detailResp = await fetch(`/api/house/${state.selectedHouseId}`, { headers: await ownerHeaders() });
     const detailData = await detailResp.json();
     renderPhotos(detailData.documents || []);
   } catch (e) {
@@ -1471,7 +1477,7 @@ async function sendGeneralMessage() {
   try {
     const resp = await fetch('/api/chat', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: await ownerHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ message: msg, history: state.generalChatHistory, turn_id: turnId, session_id: getSessionId() }),
     });
     const data = await resp.json();
@@ -1559,7 +1565,7 @@ async function findBikeRoute() {
   try {
     const resp = await fetch('/api/bike/route', {
       method: 'POST',
-      headers: {'Content-Type': 'application/json'},
+      headers: await ownerHeaders({'Content-Type': 'application/json'}),
       body: JSON.stringify({start, end, city: 'Pittsburgh, PA'})
     });
     const raw = await resp.text();
@@ -1596,7 +1602,10 @@ async function findBikeRoute() {
 }
 
 /* ── Boot ────────────────────────────────────────────────────────────── */
-loadHouses();
+loadHouses().catch(e => {
+  document.getElementById('stats-badge').textContent = 'Map data unavailable';
+  console.error(e);
+});
 ThinkingUI.init();
 map.addControl(new (BikeRouteControl())());   // BikeRouteControl() returns the control CLASS; instantiate it (was `new BikeRouteControl()`, which made Leaflet call .addTo on a class and abort the rest of this script)
 

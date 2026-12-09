@@ -3,15 +3,16 @@
 from __future__ import annotations
 
 import traceback
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 
 from services import bike_routing
+from api.auth import require_owner
 from api.common import BikeRouteRequest
 
 router = APIRouter(tags=["bike"])
 
 
-@router.post("/api/bike/route")
+@router.post("/api/bike/route", dependencies=[Depends(require_owner)])
 async def get_bike_route(req: BikeRouteRequest):
     """Find a bicycle route between place names or addresses."""
     try:

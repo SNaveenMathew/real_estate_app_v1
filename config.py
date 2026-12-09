@@ -250,6 +250,8 @@ class Settings(BaseSettings):
     # ── App ──────────────────────────────────────────────────────────────────
     app_host: str = "127.0.0.1"
     app_port: int = 8000
+    owner_token: str = ""  # blank: generate one next to the DuckDB file
+    owner_trusted_proxy_hosts: str = ""  # loopback-only proxies allowed to receive the token
     carto_api_key: str = ""
 
 
