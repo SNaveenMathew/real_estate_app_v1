@@ -8,7 +8,8 @@ services:
       dockerfile: Dockerfile
     container_name: real_estate_backend
     ports:
-      - "8000:8000"
+      # Host-side loopback only. Change the left side to expose the app on your network.
+      - "127.0.0.1:8000:8000"
     environment:
       - APP_HOST=0.0.0.0
       - APP_PORT=8000
@@ -38,7 +39,7 @@ services:
       dockerfile: frontend/Dockerfile
     container_name: real_estate_frontend
     ports:
-      - "80:80"
+      - "127.0.0.1:80:80"
     depends_on:
       backend:
         condition: service_healthy
@@ -54,6 +55,6 @@ services:
     image: arizephoenix/phoenix:latest
     container_name: real_estate_phoenix
     ports:
-      - "6006:6006"
+      - "127.0.0.1:6006:6006"
     restart: unless-stopped
 

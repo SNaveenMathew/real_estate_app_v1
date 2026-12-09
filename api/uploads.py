@@ -1,7 +1,7 @@
 """Upload handling shared by every multipart endpoint.
 
-The service binds ``0.0.0.0`` (``config.settings.app_host``), so a multipart body is
-untrusted input. Three rules are enforced here instead of in each endpoint:
+The service can bind a network interface (``config.settings.app_host``), so a multipart body
+is untrusted input. Three rules are enforced here instead of in each endpoint:
 
 1. **A client filename is a name, never a path.** ``sanitize_filename`` keeps only the
    last path segment, reduces it to a conservative character set and never returns an

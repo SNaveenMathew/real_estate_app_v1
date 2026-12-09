@@ -248,7 +248,7 @@ class Settings(BaseSettings):
     eval_runs_dir: Path = BASE_DIR / "eval" / "runs"
 
     # ── App ──────────────────────────────────────────────────────────────────
-    app_host: str = "0.0.0.0"
+    app_host: str = "127.0.0.1"
     app_port: int = 8000
     carto_api_key: str = ""
 
