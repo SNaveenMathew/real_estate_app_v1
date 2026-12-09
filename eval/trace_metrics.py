@@ -337,11 +337,7 @@ def analyze_trace(payload: Any) -> dict[str, Any]:
             latency = _float(attrs.get("llm.latency_ms"), -1.0)
             if latency < 0:
                 usage_event = next(
-                    (
-                        e
-                        for e in (span.get("events") or [])
-                        if isinstance(e, dict) and e.get("name") == "llm.usage"
-                    ),
+                    (e for e in (span.get("events") or []) if isinstance(e, dict) and e.get("name") == "llm.usage"),
                     None,
                 )
                 if isinstance(usage_event, dict):
@@ -387,15 +383,9 @@ def analyze_trace(payload: Any) -> dict[str, Any]:
             child_reasoning,
             child_total,
         )
-    cache_hits = (
-        _int(root_attrs.get("llm.cache_hits"), 0)
-        if "llm.cache_hits" in root_attrs
-        else child_cache_hits
-    )
+    cache_hits = _int(root_attrs.get("llm.cache_hits"), 0) if "llm.cache_hits" in root_attrs else child_cache_hits
     cost = (
-        _float(root_attrs.get("llm.estimated_cost_usd"), 0.0)
-        if "llm.estimated_cost_usd" in root_attrs
-        else child_cost
+        _float(root_attrs.get("llm.estimated_cost_usd"), 0.0) if "llm.estimated_cost_usd" in root_attrs else child_cost
     )
 
     if not tool_sequence:
@@ -611,9 +601,7 @@ def aggregate_trace_metrics(items: Iterable[dict[str, Any] | None]) -> dict[str,
         "total_sql_validation_failures": sum(_int(m.get("sql_validation_failures"), 0) for m in available),
         "total_error_spans": sum(_int(m.get("error_spans"), 0) for m in available),
         "total_llm_tokens": sum(_int(m.get("llm_token_total"), 0) for m in available),
-        "total_estimated_cost_usd": round(
-            sum(_float(m.get("estimated_cost_usd"), 0.0) for m in available), 6
-        ),
+        "total_estimated_cost_usd": round(sum(_float(m.get("estimated_cost_usd"), 0.0) for m in available), 6),
         "avg_path_efficiency": _avg(
             [_float(m.get("path_efficiency"), 0.0) for m in available if m.get("path_efficiency") is not None]
         ),
@@ -625,21 +613,14 @@ def summarize_paths(paths: Iterable[dict[str, Any] | None]) -> dict[str, Any]:
     items = [p for p in paths if isinstance(p, dict)]
     checked = [p for p in items if p.get("verdict") in {"PASS", "FAIL"}]
     inconclusive = [p for p in items if p.get("verdict") == "INCONCLUSIVE"]
-    failures = [
-        failure
-        for p in checked
-        if p.get("verdict") == "FAIL"
-        for failure in (p.get("failures") or [])
-    ]
+    failures = [failure for p in checked if p.get("verdict") == "FAIL" for failure in (p.get("failures") or [])]
     return {
         "path_expected": len(checked) + len(inconclusive),
         "path_checked": len(checked),
         "path_passed": sum(1 for p in checked if p.get("verdict") == "PASS"),
         "path_failed": sum(1 for p in checked if p.get("verdict") == "FAIL"),
         "path_inconclusive": len(inconclusive),
-        "path_pass_rate": round(
-            sum(1 for p in checked if p.get("verdict") == "PASS") / len(checked), 4
-        )
+        "path_pass_rate": round(sum(1 for p in checked if p.get("verdict") == "PASS") / len(checked), 4)
         if checked
         else 0.0,
         "failure_kinds": dict(sorted(Counter(failures).items())),

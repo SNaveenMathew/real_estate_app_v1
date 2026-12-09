@@ -455,9 +455,7 @@ def _write_manifest(
     for g in generations:
         ex_id = g["id"]
         res = result_by_id.get(ex_id)
-        trace_items.append(
-            (res.extra.get("trace_metrics") if res is not None else g.get("trace_metrics"))
-        )
+        trace_items.append((res.extra.get("trace_metrics") if res is not None else g.get("trace_metrics")))
         path_items.append((res.extra.get("path") if res is not None else g.get("path")))
         entry = {
             "agent": g.get("agent"),
@@ -628,10 +626,7 @@ def main():
         for e in examples:
             case = get_holistic_case(e.id)
             path = "path" if case.path is not None else "no-path"
-            print(
-                f"  {e.id:<40s} [{e.agent}] [{case.evaluator}] [{case.capability}] "
-                f"[{path}] tags={list(e.tags)}"
-            )
+            print(f"  {e.id:<40s} [{e.agent}] [{case.evaluator}] [{case.capability}] [{path}] tags={list(e.tags)}")
         return
 
     filtered = bool(args.ids or args.tags or args.skip_house_agent or args.house_agent_only)
@@ -1056,9 +1051,7 @@ def _write_report(
         )
     lines.append("")
     lines.append("## Trace and path metrics")
-    lines.append(
-        f"- **traces captured:** {trace_summary['traces_available']}/{trace_summary['cases']}"
-    )
+    lines.append(f"- **traces captured:** {trace_summary['traces_available']}/{trace_summary['cases']}")
     if trace_summary["traces_available"]:
         lines.append(
             f"- **average route:** {trace_summary['avg_span_count']:.1f} spans · "
@@ -1082,9 +1075,7 @@ def _write_report(
         if path_summary["failure_kinds"]:
             lines.append(
                 "- **path failures:** "
-                + "; ".join(
-                    f"{reason} ({count})" for reason, count in path_summary["failure_kinds"].items()
-                )
+                + "; ".join(f"{reason} ({count})" for reason, count in path_summary["failure_kinds"].items())
             )
     lines.append("")
     lines.append("| id | agent | type | verdict | method |")

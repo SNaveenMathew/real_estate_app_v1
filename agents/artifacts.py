@@ -203,7 +203,9 @@ def _chart_artifact(
         except Exception:
             work = df
 
-    categories = ["" if (v := json_safe(raw, coerce_unknown=False)) is None else str(v) for raw in work[dim_col].tolist()]
+    categories = [
+        "" if (v := json_safe(raw, coerce_unknown=False)) is None else str(v) for raw in work[dim_col].tolist()
+    ]
     if len(dimension_cols) > 1:
         # An explicit "chart" hint relaxes the "exactly one dimension" rule
         # (see classify_dataframe). Fold any extra dimension columns into

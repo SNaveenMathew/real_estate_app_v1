@@ -64,11 +64,7 @@ def build_simple_trace() -> dict:
                 parent="root",
                 start_ms=0,
                 duration_ms=5,
-                attrs={
-                    "output.value": json.dumps(
-                        {"required_tables": ["houses"], "required_relationships": []}
-                    )
-                },
+                attrs={"output.value": json.dumps({"required_tables": ["houses"], "required_relationships": []})},
             ),
             _span(
                 "general_chat.data_model_rag",
@@ -99,9 +95,7 @@ def build_simple_trace() -> dict:
                 duration_ms=20,
                 attrs={
                     "openinference.span.kind": "TOOL",
-                    "output.value": json.dumps(
-                        {"function_calls": ["query_database"], "result": "[RESULT]\n2"}
-                    ),
+                    "output.value": json.dumps({"function_calls": ["query_database"], "result": "[RESULT]\n2"}),
                 },
             ),
             _span(

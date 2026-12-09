@@ -286,7 +286,9 @@ def no_column_criteria(defs: tuple[CriterionDef, ...] | list[CriterionDef] | Non
     return tuple(d for d in _defs(defs) if d.status == NO_COLUMN)
 
 
-def declared_only_criteria(defs: tuple[CriterionDef, ...] | list[CriterionDef] | None = None) -> tuple[CriterionDef, ...]:
+def declared_only_criteria(
+    defs: tuple[CriterionDef, ...] | list[CriterionDef] | None = None,
+) -> tuple[CriterionDef, ...]:
     return tuple(d for d in _defs(defs) if d.declared_only)
 
 
@@ -471,9 +473,7 @@ def sync_seed(conn, defs: tuple[CriterionDef, ...] | list[CriterionDef] | None =
     seed = _defs(defs)
     written = 0
     for d in seed:
-        existing = conn.execute(
-            "SELECT version FROM criterion_defs WHERE criterion_key = ?", [d.key]
-        ).fetchone()
+        existing = conn.execute("SELECT version FROM criterion_defs WHERE criterion_key = ?", [d.key]).fetchone()
         if existing and d.version <= existing[0]:
             continue
         conn.execute(

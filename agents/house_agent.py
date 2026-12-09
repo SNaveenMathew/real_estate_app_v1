@@ -658,7 +658,6 @@ def _get_house_response_agent() -> ChatOpenAI:
     return _house_response_agent
 
 
-
 def _get_stored_description(house_id: str) -> str | None:
     try:
         import db.vector_store as vs

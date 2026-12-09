@@ -111,8 +111,7 @@ def ensure_tables(conn) -> None:
 def ensure_owner(conn, user_id: str = OWNER_USER_ID) -> str:
     """The owner row exists; v1 returns a constant, but no query hardcodes it."""
     conn.execute(
-        "INSERT INTO users (user_id, display_name, created_at) VALUES (?, ?, ?) "
-        "ON CONFLICT (user_id) DO NOTHING",
+        "INSERT INTO users (user_id, display_name, created_at) VALUES (?, ?, ?) ON CONFLICT (user_id) DO NOTHING",
         [user_id, OWNER_DISPLAY_NAME, utcnow()],
     )
     return user_id
@@ -340,14 +339,10 @@ def delete_fact(conn, fact_key: str, user_id: str = OWNER_USER_ID) -> None:
 
 def load_facts(conn, user_id: str = OWNER_USER_ID) -> dict[str, dict]:
     rows = conn.execute(
-        "SELECT fact_key, value_json, source, updated_at FROM user_profile_facts WHERE user_id = ? "
-        "ORDER BY fact_key",
+        "SELECT fact_key, value_json, source, updated_at FROM user_profile_facts WHERE user_id = ? ORDER BY fact_key",
         [user_id],
     ).fetchall()
-    return {
-        row[0]: {"value": _loads(row[1], None), "source": row[2], "updated_at": row[3]}
-        for row in rows
-    }
+    return {row[0]: {"value": _loads(row[1], None), "source": row[2], "updated_at": row[3]} for row in rows}
 
 
 def favorite_house_ids(conn, user_id: str = OWNER_USER_ID) -> list[str]:

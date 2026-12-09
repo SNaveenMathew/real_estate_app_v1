@@ -193,9 +193,7 @@ def _typed_tool(kind: str):
             code = None if ok else _ROUTE_CODES.get(route_kind or status, answer_status.INTERNAL_ERROR)
             ev: dict[str, Any] = {}
             if ok and isinstance(payload, dict):
-                scalar_row = {
-                    str(k): json_safe(v) for k, v in payload.items() if not isinstance(v, (dict, list))
-                }
+                scalar_row = {str(k): json_safe(v) for k, v in payload.items() if not isinstance(v, (dict, list))}
                 if scalar_row:
                     ev = {
                         "tables_queried": [],
@@ -1276,7 +1274,9 @@ def _answer(request: str, requirements: str, presentation: str, structured_plan=
                 evidence={**_plan_evidence(structured_plan), **ev},
             )
         if isinstance(routed, tool_result.ToolResult):
-            routed.evidence.update({k: v for k, v in _plan_evidence(structured_plan).items() if k not in routed.evidence})
+            routed.evidence.update(
+                {k: v for k, v in _plan_evidence(structured_plan).items() if k not in routed.evidence}
+            )
         return routed
 
     try:
