@@ -1604,7 +1604,7 @@ Capture covers both chats and the UI:
 - a bike or transit route request;
 - a work-location change in the Commute tab.
 
-After enough evidence, `rebuild()` produces five kinds of suggestion:
+After enough evidence, `rebuild()` produces six kinds of suggestion:
 
 | Kind | Examples |
 |---|---|
@@ -1612,7 +1612,14 @@ After enough evidence, `rebuild()` produces five kinds of suggestion:
 | `theme:*` | walkability, crime & safety, natural hazard risk, market conditions |
 | `layer:*` | commute, market & valuation, Census demographics, transit |
 | `shortlist:*` | a pattern across the homes the person actually hearted (at least two homes) |
+| `tolerance:*` | a confirmed price ceiling or commute limit that at least two hearted homes exceed |
 | `bundle:*` | a recurring combination of filters, themes and layers, plus one `bundle:search_profile` |
+
+A tolerance compares a **confirmed** `filter:max_price` or `filter:max_commute_drive` with the homes in
+`user_favorites`. The card names the stated limit, the rounded highest hearted value, and the homes above
+the limit. **Confirm** writes that value into the underlying filter and removes the tolerance row, so the
+new limit applies exactly like any other confirmed filter; **Not now** uses the normal cooling-off window.
+Only a confirmed limit is a statement. An unconfirmed filter is still a question, not a tolerance anchor.
 
 The default threshold is three occurrences across two sessions (`PREFERENCES_MIN_OCCURRENCES`,
 `PREFERENCES_MIN_SESSIONS`). A preference is `suggested`, `confirmed` or `dismissed`; confidence and the
@@ -1671,10 +1678,24 @@ Settings: `PREFERENCES_ENABLED`, `PREFERENCES_CAPTURE_ENABLED`,
 `PREFERENCES_MIN_OCCURRENCES`, `PREFERENCES_MIN_SESSIONS`. Disabling the layer leaves the chat and the
 saved-home UI working; the panel reports that it is disabled.
 
+**Owner access.** All routes that read or write personal signals depend on `require_owner`: the house
+map and detail, favorites, descriptions and photos, the Commute tab, both chat POST routes, bike and
+transit route evidence, and `/api/preferences`. The token is one bearer token from `OWNER_TOKEN`, or one
+generated at `data/.owner_token`; `/api/ui-config` gives it only to a loopback Host and a loopback TCP
+peer, or a configured loopback-only trusted proxy identified by its TCP address. A DNS name that
+resolves to `127.0.0.1`, a different browser origin, and a cross-site fetch are all refused. `X-Real-IP`
+and other forwarded address headers are not trusted. A browser on another device can paste the token into
+the Preferences panel; `static/api-auth.js`
+keeps it in `sessionStorage` for that tab and sends it as a bearer header. The chat progress stream and
+`/api/agent/status` stay open because they write no personal data and
+the browser's `EventSource` cannot send a bearer header. Map layers, NRI, ontology, jobs, stats and
+dataset admin routes stay open because they serve shared catalog or server data; a deployment that
+exposes the server should protect those shared-data routes separately.
+
 ### 14.7 Limits
 
 - Single-owner, local application. Every personal row is keyed by `user_id`, but v1 exposes one owner and
-  no account/authentication layer.
+  no account system; one owner bearer token protects the personal routes.
 - It learns recurring **search behaviour**, not taste or intent from prose. A question that produced no
   successful evidence is not learned.
 - Evidence is capped by retention and aggregation thresholds; a preference cannot be confirmed by the

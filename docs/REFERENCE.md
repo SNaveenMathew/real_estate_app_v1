@@ -8,7 +8,7 @@ are the facts — add a route, a setting or an approved function and re-run the 
 
 ## HTTP endpoints
 
-64 routes, from `main.app`.
+65 routes, from `main.app`.
 
 | Method | Path | Summary (first docstring line) | Handler |
 |---|---|---|---|
@@ -73,6 +73,7 @@ are the facts — add a route, a setting or an approved function and re-run the 
 | GET | `/api/preferences` |  | sync |
 | GET | `/api/stats` |  | sync |
 | POST | `/api/transit/route` | Find a public transit route between place names or addresses. | async |
+| GET | `/api/ui-config` | Give the local browser the owner token; remote clients get no token. | sync |
 | GET | `/cache` | Historical URL for the same page; the issue called it the cache/connectedness page. | sync |
 | GET | `/data` | The Data page: schema map, dataset upload, and review of proposed catalog changes. | sync |
 | GET | `/ontology` |  | sync |
@@ -243,6 +244,8 @@ Every field of `config.Settings` with its default and the comment that documents
 | `eval_fixture_duckdb_path` | `BASE_DIR / 'eval' / 'fixture_data' / 'eval_fixture.duckdb'` |  |
 | `eval_reports_dir` | `BASE_DIR / 'eval' / 'reports'` |  |
 | `eval_runs_dir` | `BASE_DIR / 'eval' / 'runs'` |  |
-| `app_host` | `'0.0.0.0'` |  |
+| `app_host` | `'127.0.0.1'` |  |
 | `app_port` | `8000` |  |
+| `owner_token` | `''` | blank: generate one next to the DuckDB file |
+| `owner_trusted_proxy_hosts` | `''` | loopback-only proxies allowed to receive the token |
 | `carto_api_key` | `''` |  |

@@ -292,7 +292,8 @@ python main.py
 uvicorn main:app --reload --port 8000
 ```
 
-Open **http://localhost:8000** in your browser.
+Open **http://localhost:8000** in your browser. The server binds to `127.0.0.1` by default; set
+`APP_HOST=0.0.0.0` in `.env` only when another device must connect.
 
 ---
 
@@ -558,6 +559,9 @@ applied until you confirm it. The implementation is documented in
   conditions.
 - **Data layers** — commute, market & valuation, Census demographics, transit and similar layers.
 - **Shortlist** — patterns across the homes you actually heart (at least two saved homes).
+- **Tolerance** — when your confirmed price ceiling or commute limit is below at least two homes you
+  hearted. The card lists those homes and their values; **Confirm** raises the limit, and **Not now**
+  dismisses it.
 - **Combinations** — a recurring bundle of filters, themes and layers, plus a one-line search profile.
 - **Profile facts** — the few explicit facts that transfer between searches, starting with the work
   location from the Commute tab.
@@ -576,6 +580,22 @@ turn is not treated as evidence.
 
 **Forget all** removes learned signals, preferences and profile facts. Saved homes stay on the map; the
 shortlist is re-derived from those hearts, so the panel and the map cannot disagree.
+
+**Access.** Every route that reads or writes personal signals requires an owner bearer token: the house
+map and detail, favorites, descriptions and photos, the Commute tab, both chat POST routes, bike and
+transit route evidence, and the preference review API. The local UI receives the token automatically only
+when it is opened at `localhost`, `127.0.0.1` or `[::1]` on this computer, or through a configured
+loopback-only trusted proxy. The proxy is identified by its TCP address; `X-Real-IP` and other
+forwarded headers are not trusted. A DNS name that points to `127.0.0.1` is refused, and so is a request
+from another browser origin. Another client must send `Authorization: Bearer <token>`. If you open the
+app from another device or host name, paste the token into the **Preferences** panel; the panel keeps it
+for that browser tab. Set `OWNER_TOKEN` to choose the token, or leave it blank and the app generates one
+at `data/.owner_token`. The server binds to `127.0.0.1` by default.
+
+The chat progress stream and `/api/agent/status` stay open: they write no personal data, and the browser's
+`EventSource` cannot send an `Authorization` header. The map-layer, NRI, ontology, jobs, stats and dataset
+admin routes also stay open because they serve shared catalog or server data, not personal signals. A
+deployment that exposes the server should protect those shared-data routes separately.
 
 **What changes in chat.** Confirmed preferences can appear as precedence-aware context in both agents'
 prompts. A confirmed city or ZIP can also fill an *unstated* area on an individual-house ranking query.
@@ -1670,7 +1690,7 @@ in step with `uv.lock`; CI runs it before the suite, and `pytest` runs its pin/l
 - `tests/test_bikepg_h_visualization.py`: Regression checks verifying BikePGH visualization specs and styling matches ground truth. Usage: `python tests/test_bikepg_h_visualization.py`
 - `tests/test_transit_integration.py`: End-to-end unit and integration tests for FTA dataset loading, DuckDB schemas, catalog seed definitions, metadata, routing engine, and API endpoints. Usage: `pytest -m integration tests/test_transit_integration.py`
 - `tests/test_playwright_transit.py`: Browser end-to-end verification using Playwright, verifying the Transit Routes map layer rendering, General Chat query handling with the local LLM, and route card artifact visualization. Usage: `pytest tests/test_playwright_transit.py`
-- `tests/test_preferences.py`: Deterministic preference capture, aggregation, confirmation/dismissal/reset, prompt precedence, shortlist re-derivation and API coverage.
+- `tests/test_preferences.py`: Deterministic preference capture, aggregation, confirmation/dismissal/reset, tolerance suggestions, prompt precedence, shortlist re-derivation and API coverage.
 - `tests/test_criteria.py` and `tests/test_schema_migrations.py`: Criterion eligibility gate and in-place schema upgrades that preserve existing values.
 - `eval/tests/test_holistic_set.py` and `eval/tests/test_trace_metrics.py`: Typed evaluator/path taxonomy and trace/SQL/path metric extraction, including a real exported trace.
 - `run_eval.py`: Agent evaluation pipeline. Runs the golden set examples against real agents or mock fixture DB, scores them, and writes timestamped reports to `eval/reports/`. Usage: `python run_eval.py [--mock] [--calibrate]`; `--phase generate` and `--phase judge` split model generation from trace re-analysis.
