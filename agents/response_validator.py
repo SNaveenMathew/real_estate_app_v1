@@ -7,9 +7,9 @@ and raw tool outputs from the same conversation turn (zero blind fast-pass).
 Gates:
   1. Conflict / Non-answer / Empty-evidence check
   2. Table / Provenance / Artifact integrity check
-  3. Quantitative number & entity claim grounding (structured ToolEvidence or text)
+  3. Quantitative number and address claim grounding (structured ToolEvidence or text)
   4. Multi-entity direction comparison consistency + unconditional score bounds
-  5. Deterministic grounded fallback when mixed fabrication or contradiction occurs
+  5. Deterministic grounded fallback, or a typed non-answer when no rows can recover
 """
 
 from __future__ import annotations
@@ -255,6 +255,112 @@ _SCALE_FACTORS = {"k": 1_000.0, "thousand": 1_000.0, "m": 1_000_000.0, "million"
 _HIGHER_WORDS = r"(?:higher|greater|more|larger|bigger|riskier|more\s+expensive|priciest|exceeds|above)"
 _LOWER_WORDS = r"(?:lower|less|smaller|fewer|cheaper|safer|below|under)"
 _LIST_ITEM_NUM_RE = re.compile(r"^\s*\d{1,2}[.)]\s+")
+
+# ── Address containment ───────────────────────────────────────────────────────
+# The numeric gate cannot see a changed street name: "105 Main St" and "104 Main St"
+# are both plausible numbers, and one invented address in a list of six is far below
+# the legacy ungrounded-number ratio.  This gate compares the street addresses a
+# reply asserts with the addresses in the tool text, the structured rows and the
+# user's own request, and treats any others as fabrication.
+_ADDRESS_SUFFIXES = {
+    "st": "st",
+    "street": "st",
+    "str": "st",
+    "ave": "ave",
+    "avenue": "ave",
+    "av": "ave",
+    "rd": "rd",
+    "road": "rd",
+    "blvd": "blvd",
+    "boulevard": "blvd",
+    "dr": "dr",
+    "drive": "dr",
+    "ln": "ln",
+    "lane": "ln",
+    "ct": "ct",
+    "court": "ct",
+    "pl": "pl",
+    "place": "pl",
+    "way": "way",
+    "ter": "ter",
+    "terrace": "ter",
+    "cir": "cir",
+    "circle": "cir",
+    "hwy": "hwy",
+    "highway": "hwy",
+    "pkwy": "pkwy",
+    "parkway": "pkwy",
+    "sq": "sq",
+    "square": "sq",
+    "trl": "trl",
+    "trail": "trl",
+    "loop": "loop",
+}
+_ADDRESS_SUFFIX_PATTERN = "|".join(sorted(_ADDRESS_SUFFIXES, key=len, reverse=True))
+_ADDRESS_RE = re.compile(
+    r"(?<![\w-])(\d{1,6}(?:-\d{1,6})?(?:st|nd|rd|th)?)\s+"
+    r"((?:[A-Za-z][A-Za-z.'-]*\s+){0,4}?)"
+    rf"({_ADDRESS_SUFFIX_PATTERN})\.?(?![\w])",
+    re.I,
+)
+_DIRECTIONALS = {
+    "north": "n",
+    "south": "s",
+    "east": "e",
+    "west": "w",
+    "northeast": "ne",
+    "northwest": "nw",
+    "southeast": "se",
+    "southwest": "sw",
+}
+
+
+def _canonical_address(number: str, name: str, suffix: str) -> str:
+    """One spelling for an address: 100 North Main Street == 100 N Main St."""
+    parts = [str(int(p)) if p.isdigit() else p.lower() for p in number.lower().split("-")]
+    words = re.sub(r"[^a-z0-9]+", " ", name.lower()).split()
+    words = [_DIRECTIONALS.get(word, word) for word in words]
+    return " ".join(["-".join(parts), *words, _ADDRESS_SUFFIXES[suffix.lower().rstrip(".")]])
+
+
+def _addresses_in_text(text: str) -> set[str]:
+    if not text:
+        return set()
+    return {_canonical_address(m.group(1), m.group(2), m.group(3)) for m in _ADDRESS_RE.finditer(str(text))}
+
+
+def _address_claim_text(reply: str) -> str:
+    """Drop question sentences: a question is not a factual claim about the data."""
+    return "\n".join(part for part in re.split(r"(?<=[.!?])\s+|\n+", reply or "") if not part.rstrip().endswith("?"))
+
+
+def _allowed_addresses(evidences: list[dict[str, Any]], tool_text_combined: str, user_text: str) -> set[str]:
+    """Every address the reply may legitimately repeat: returned, filtered, excluded, or user-supplied."""
+    allowed = _addresses_in_text(tool_text_combined) | _addresses_in_text(user_text)
+    for ev in evidences:
+        for row in ev.get("rows") or ():
+            if not isinstance(row, dict):
+                continue
+            for value in row.values():
+                if isinstance(value, str) and any(ch.isdigit() for ch in value):
+                    allowed |= _addresses_in_text(value)
+        for text in list(ev.get("applied_filters") or ()) + list(ev.get("excluded_records") or ()):
+            allowed |= _addresses_in_text(str(text))
+    return allowed
+
+
+def _ungrounded_address_claims(
+    reply: str, evidences: list[dict[str, Any]], tool_text_combined: str, user_text: str = ""
+) -> list[str]:
+    """Canonical addresses in ``reply`` that no returned, filtered or user-supplied text contains."""
+    claims = _addresses_in_text(_address_claim_text(reply))
+    if not claims:
+        return []
+    # A truncated result cannot distinguish an unseen row from an invention; the
+    # numeric gate already has a proportional allowance for that case.
+    if any(bool(ev.get("truncated")) for ev in evidences):
+        return []
+    return sorted(claims - _allowed_addresses(evidences, tool_text_combined, user_text))
 
 
 def _expand_numeric_variants(val: float, allowed: set[float]) -> None:
@@ -518,15 +624,22 @@ def validate_response(
         hallucinated = True
         failure_type = "empty_data"
 
-    # ── Gate 2 & 3: Claim-by-claim table / exclusion / number grounding ────
-    if not hallucinated and evidences and has_real_evidence:
+    # ── Gate 3a: Street-address containment (specific, so it runs first) ───
+    ungrounded_address = False
+    if not hallucinated and not mixed_reason and has_real_evidence:
+        if _ungrounded_address_claims(reply, evidences, tool_text_combined, user_text=user_text):
+            mixed_reason = "property address not present in the tool result"
+            ungrounded_address = True
+
+    # ── Gate 3b: Claim-by-claim table / exclusion / number grounding ───────
+    if not hallucinated and not mixed_reason and evidences and has_real_evidence:
         if _excluded_outlier_violation(reply, evidences):
             mixed_reason = "reply cited an excluded non-arm's-length outlier without noting exclusion"
         else:
             bad_nums = _ungrounded_structured_claims(reply, evidences, tool_text_combined, user_text=user_text)
             if bad_nums:
                 mixed_reason = f"ungrounded figure(s): {', '.join(str(x) for x in bad_nums[:3])}"
-    elif not hallucinated and tool_outputs and reply_has_data:
+    elif not hallucinated and not mixed_reason and tool_outputs and reply_has_data:
         # Legacy string-only tool outputs (no structured ToolEvidence available)
         reply_numbers = _extract_numbers(reply)
         tool_numbers = _extract_numbers(tool_text_combined)
@@ -552,6 +665,10 @@ def validate_response(
     if mixed_reason:
         if not strict:
             return reply + f"\n\n---\n⚠️ **Validation warning:** {mixed_reason}."
+        if ungrounded_address and not any(ev.get("rows") for ev in evidences):
+            # No rows to rebuild from: return the typed, digit-free non-answer. It
+            # never repeats the invented address and the agents carry its code.
+            return answer_status.limitation(answer_status.UNGROUNDED_ENTITY)
         if any(ev.get("rows") for ev in evidences):
             return _render_grounded_fallback(evidences, mixed_reason)
         return HALLUCINATION_MISSING_DATA.format(tool_summary=f"- {mixed_reason}")

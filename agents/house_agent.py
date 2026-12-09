@@ -1123,6 +1123,7 @@ def run_house_chat(
         ]
         artifacts = collect_artifacts()
         reply = validate_response(raw_reply, all_lc_messages, strict=True, tool_results=all_calls, artifacts=artifacts)
+        validation_status = answer_status.status_code(reply)
 
         # 5. Output grounding guardrails
         try:
@@ -1171,7 +1172,8 @@ def run_house_chat(
         exit_usage_scope(usage_token)
         if include_metadata:
             # The turn's conclusion as a finite state (agents/answer_status.py), never parsed out of prose.
-            turn_status = next(
+            # A validator replacement wins: the tools succeeded, but their answer was not grounded.
+            turn_status = validation_status or next(
                 (
                     facts["status"]
                     for _, result in reversed(all_calls)

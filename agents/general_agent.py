@@ -846,6 +846,7 @@ def run_general_chat(
         # A place is known and the measure is not: ask instead of guessing (agents/clarification.py).  The trigger is
         # the status code above, so a turn that produced real evidence is never interrogated.
         ask = clarification.question_for(message, final_result) if settings.clarification_enabled else None
+        validation_status: str | None = None
         if ask:
             if tracker:
                 tracker.start_step("clarification", "Clarifying Question")
@@ -877,6 +878,7 @@ def run_general_chat(
             ]
             artifacts = collect_artifacts()
             reply = validate_response(raw_reply, all_messages, strict=True, tool_results=all_calls, artifacts=artifacts)
+            validation_status = answer_status.status_code(reply)
 
         if tracker:
             tracker.set_result_running()
@@ -923,8 +925,8 @@ def run_general_chat(
                     "generated_code": generated_programs,
                     # What the turn actually concluded, so a caller (eval harness, HTTP layer) can react to it
                     # without parsing prose: a clarification is a question, not a failed answer.
-                    "answer_status": ask.code if ask else evidence_status,
-                    "outcome": answer_status.outcome(ask.code if ask else evidence_status),
+                    "answer_status": ask.code if ask else (validation_status or evidence_status),
+                    "outcome": answer_status.outcome(ask.code if ask else (validation_status or evidence_status)),
                     "tool_outcomes": [facts for _, result in all_calls if (facts := tool_result.facts(result))],
                     "tool_names": [name for name, _ in all_calls],
                     "plan": planned.to_dict(),

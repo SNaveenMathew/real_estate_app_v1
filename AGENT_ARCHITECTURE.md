@@ -481,8 +481,8 @@ routes, or map conclusions."* This call never sees raw database access —
 only the rendered evidence string.
 
 **`response_validator.py::validate_response(...)`** — deterministic,
-runs after the reply is written. It's a backstop for two failure shapes,
-neither requiring another model call to detect:
+runs after the reply is written. It's a backstop for three failure shapes,
+none requiring another model call to detect:
 
 - The reply claims data (a Markdown table, or five-plus distinct numbers)
   while tool evidence shows failure signals — a short, hardcoded set of
@@ -491,9 +491,17 @@ neither requiring another model call to detect:
   answer"`, `"no results returned"`, `"not loaded yet"`, …) checked against
   the tool output text.
 - Tools returned real, successful data, but the reply doesn't reflect it.
+- The reply names a street address that no returned row, tool output, filter or
+  user sentence contains. Street addresses are compared in a canonical form, so
+  `100 North Main Street` and `100 N Main St` are the same claim. A mismatch
+  discards the reply and renders the rows again; when there are no structured
+  rows to render, the user gets the typed, digit-free
+  `NOT_ANSWERED[ungrounded_entity]` message instead.
 
 A `NOT_ANSWERED[...]` status (§11.5) is never counted as data, and a reply that presents a table or many numbers after one
-is replaced by the tool's own stated reason - not the generic "tables not loaded" message.
+is replaced by the tool's own stated reason - not the generic "tables not loaded" message. A validator-produced status is
+carried into the turn metadata (`answer_status` and `outcome`), so the API and eval harness see the same code the user's
+message reports.
 
 ### 3.9 Guardrails & Security Framework (Outlines + Pydantic)
 
@@ -561,9 +569,12 @@ and Pydantic:
    - After every LLM-generated reply, deterministically checks (in order):
      1. Conflict / non-answer / 0-row short-circuit.
      2. Table-reference and excluded-outlier consistency.
-     3. Claim-by-claim numeric grounding with configurable tolerance.
+     3. Claim-by-claim numeric grounding with configurable tolerance, plus
+        street-address containment against returned, filtered and user-supplied
+        addresses.
      4. Multi-entity direction comparison + unconditional score-bounds check.
-     5. Deterministic grounded-table fallback if grounding fails.
+     5. Deterministic grounded-table fallback if grounding fails; a typed
+        `NOT_ANSWERED[ungrounded_entity]` when no structured rows can recover.
    - Populates `ToolResult.evidence` (`tables_queried`, `columns`, `row_count`,
      `applied_filters`, `excluded_records`, `artifact_refs`, `provenance`) from
      every tool call so each gate has structured facts to verify against.
@@ -1167,6 +1178,7 @@ When a request cannot be answered, the result is `NOT_ANSWERED[<code>]: <message
 | `place_ambiguous` | a name fits several places | no - only the user can choose |
 | `topic_unavailable` | a `gap` topic; nothing may be estimated | no |
 | `data_unavailable` | needed data is missing or too incomplete in the database | no |
+| `ungrounded_entity` | the reply named a property address the tool result did not contain | no |
 | `limit_exceeded` | larger than one call supports | no |
 
 Consumers: the orchestrator's `step_failed` retries only retryable codes (§3.1); `response_validator` never counts a

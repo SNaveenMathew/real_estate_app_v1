@@ -24,6 +24,7 @@ def test_vocabulary_is_a_partition():
         "planning",
         "place",
         "data",
+        "grounding",
         "sql",
         "routing",
         "limits",

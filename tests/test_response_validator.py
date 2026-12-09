@@ -141,6 +141,94 @@ def test_valid_rounded_and_user_filter_figures_pass_cleanly():
     assert validated == reply
 
 
+def test_invented_address_is_removed_from_a_grounded_reply():
+    # Every number in the reply is allowed (105 exists on another street), so only
+    # the address containment gate can catch "105 Main St".
+    rows = [
+        {"address": "100 Main St", "city": "Pittsburgh"},
+        {"address": "101 Main St", "city": "Pittsburgh"},
+        {"address": "102 Main St", "city": "Pittsburgh"},
+        {"address": "103 Main St", "city": "Pittsburgh"},
+        {"address": "105 Oak Ave", "city": "Pittsburgh"},
+    ]
+    res = _evidence_result(rows)
+    reply = (
+        "| address | city |\n|---|---|\n"
+        "| 100 Main St | Pittsburgh |\n"
+        "| 101 Main St | Pittsburgh |\n"
+        "| 102 Main St | Pittsburgh |\n"
+        "| 103 Main St | Pittsburgh |\n"
+        "| 105 Main St | Pittsburgh |"
+    )
+    validated = rv.validate_response(
+        reply,
+        [HumanMessage(content="List the sold homes"), _msg(str(res)), AIMessage(content=reply)],
+        strict=True,
+        tool_results=[("query_database", res)],
+    )
+    assert "105 Main St" not in validated
+    assert "105 Oak Ave" in validated and "100 Main St" in validated
+    assert "property address not present" in validated
+
+
+def test_invented_address_without_rows_returns_typed_sanitized_status():
+    plain = (
+        "[GENERATED SQL]\nSELECT address FROM sold_homes\n[RESULT]\naddress\n"
+        "100 Main St\n101 Main St\n102 Main St\n103 Main St\n104 Main St"
+    )
+    reply = (
+        "The following addresses were found:\n\n"
+        "* 100 Main St\n* 101 Main St\n* 102 Main St\n* 103 Main St\n* 104 Main St\n* 105 Main St"
+    )
+    validated = rv.validate_response(
+        reply,
+        [HumanMessage(content="List every sold home"), _msg(plain), AIMessage(content=reply)],
+        strict=True,
+        tool_results=[("query_database", plain)],
+    )
+    assert st.status_code(validated) == st.UNGROUNDED_ENTITY
+    assert "105" not in validated
+    assert st.status_message(validated) == st.LIMITATION_TEXT[st.UNGROUNDED_ENTITY]
+    assert not any(ch.isdigit() for ch in st.status_message(validated))
+    assert st.outcome(st.UNGROUNDED_ENTITY)["category"] == "grounding"
+    assert not st.is_retryable(validated)
+
+
+def test_address_spellings_and_user_named_addresses_are_allowed():
+    res = _evidence_result([{"address": "100 North Main Street", "city": "Pittsburgh"}])
+    reply = "The house at 100 N Main St is in Pittsburgh."
+    validated = rv.validate_response(
+        reply,
+        [
+            HumanMessage(
+                content="Where is the house?",
+            ),
+            _msg(str(res)),
+            AIMessage(content=reply),
+        ],
+        strict=True,
+        tool_results=[("query_database", res)],
+    )
+    assert validated == reply
+
+    plain = "[GENERATED SQL]\nSELECT address FROM sold_homes\n[RESULT]\naddress\n100 Main St\n101 Main St"
+    user = HumanMessage(content="Is 999 Oak Ave in the data?")
+    answer = "999 Oak Ave is not in the loaded rows."
+    assert rv.validate_response(answer, [user, _msg(plain)], tool_results=[("query_database", plain)]) == answer
+
+
+def test_a_question_about_an_unseen_address_is_not_rewritten():
+    plain = "[GENERATED SQL]\nSELECT address FROM sold_homes\n[RESULT]\naddress\n100 Main St\n101 Main St"
+    reply = "Do you mean 105 Main St?"
+    assert rv.validate_response(reply, [_msg(plain)], tool_results=[("query_database", plain)]) == reply
+
+
+def test_truncated_rows_do_not_trigger_the_address_gate():
+    res = _evidence_result([{"address": "100 Main St"}], truncated=True)
+    reply = "The rows include 100 Main St and 105 Main St."
+    assert rv.validate_response(reply, [_msg(str(res))], strict=True, tool_results=[("query_database", res)]) == reply
+
+
 def test_query_database_populates_tool_result_evidence_end_to_end(tmp_path_factory, monkeypatch):
     from agents import tools
 

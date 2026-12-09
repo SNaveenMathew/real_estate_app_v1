@@ -32,6 +32,8 @@ data
   data_unavailable    The data needed exists in the model but is missing/incomplete in the database.
   date_out_of_range   The requested month/year is outside the range the dataset actually covers.
   result_empty        A valid query executed and matched no rows (a factual zero, not an error).
+grounding
+  ungrounded_entity   A reply stated a property address that the tool result did not contain.
 sql
   sql_invalid         The statement was rejected by the contract/validator, so it never ran.          (retryable)
   sql_execution_error The database rejected or failed the statement (binder/catalog/runtime).         (retryable)
@@ -84,6 +86,9 @@ DATA_UNAVAILABLE = "data_unavailable"
 DATE_OUT_OF_RANGE = "date_out_of_range"
 RESULT_EMPTY = "result_empty"
 
+# ── Grounding ────────────────────────────────────────────────────────────────
+UNGROUNDED_ENTITY = "ungrounded_entity"
+
 # ── SQL ──────────────────────────────────────────────────────────────────────
 SQL_INVALID = "sql_invalid"
 SQL_EXECUTION_ERROR = "sql_execution_error"
@@ -125,6 +130,7 @@ CODES = frozenset(
         DATA_UNAVAILABLE,
         DATE_OUT_OF_RANGE,
         RESULT_EMPTY,
+        UNGROUNDED_ENTITY,
         SQL_INVALID,
         SQL_EXECUTION_ERROR,
         ROUTE_NOT_FOUND,
@@ -155,6 +161,7 @@ CATEGORY = {
     DATA_UNAVAILABLE: "data",
     DATE_OUT_OF_RANGE: "data",
     RESULT_EMPTY: "data",
+    UNGROUNDED_ENTITY: "grounding",
     SQL_INVALID: "sql",
     SQL_EXECUTION_ERROR: "sql",
     ROUTE_NOT_FOUND: "routing",
@@ -184,6 +191,7 @@ LABELS = {
     DATA_UNAVAILABLE: "data missing",
     DATE_OUT_OF_RANGE: "date outside loaded range",
     RESULT_EMPTY: "no matching rows",
+    UNGROUNDED_ENTITY: "reply named an unreturned address",
     SQL_INVALID: "statement rejected",
     SQL_EXECUTION_ERROR: "statement failed",
     ROUTE_NOT_FOUND: "no route",
@@ -237,6 +245,10 @@ LIMITATION_TEXT = {
         "scoped query."
     ),
     INTERNAL_ERROR: "Something went wrong while answering, so no result was produced. Nothing was estimated.",
+    UNGROUNDED_ENTITY: (
+        "The answer included a property address that is not present in the returned data, so I withheld it. "
+        "Nothing was estimated. Ask for a specific city, ZIP code, or saved house to see addresses that are in the data."
+    ),
 }
 
 # Anchored to the start of the text or to the "[RESULT]" header that query_database puts in front of results, so a
