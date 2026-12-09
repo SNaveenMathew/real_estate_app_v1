@@ -100,6 +100,7 @@
 .prefs-chip.theme { background: #eaf7f0; color: #24784c; }
 .prefs-chip.layer { background: #fff3e6; color: #9a5b13; }
 .prefs-chip.shortlist { background: #fdeef4; color: #a63a68; }
+.prefs-chip.tolerance { background: #fff0e6; color: #a34a12; }
 .prefs-chip.bundle { background: #f0edff; color: #5a45b8; }
 .prefs-confidence {
   font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .35px;

@@ -138,6 +138,17 @@ const PreferencesUI = (() => {
 
   function valueLine(p, labels) {
     const value = p.value || {};
+    if (p.kind === 'tolerance') {
+      const stated = Number(value.stated);
+      const suggested = Number(value.suggested);
+      if (Number.isFinite(stated) && Number.isFinite(suggested)) {
+        const money = value.criterion === 'max_price';
+        const format = n => money
+          ? '$' + n.toLocaleString(undefined, { maximumFractionDigits: 0 })
+          : n.toLocaleString(undefined, { maximumFractionDigits: 0 }) + ' min';
+        return 'Stated ' + format(stated) + '  →  ' + format(suggested);
+      }
+    }
     if (p.kind === 'bundle') {
       const members = value.members || [];
       if (!members.length) return '';
@@ -170,6 +181,24 @@ const PreferencesUI = (() => {
     return 'Evidence: ' + parts.join('  ·  ');
   }
 
+  function toleranceEvidence(p) {
+    if (p.kind !== 'tolerance') return '';
+    const value = p.value || {};
+    const houses = Array.isArray(value.houses) ? value.houses : [];
+    if (!houses.length) return '';
+    const money = value.criterion === 'max_price';
+    const parts = houses.slice(0, 3).map(house => {
+      const name = house.address || house.house_id || 'Saved home';
+      const amount = Number(house.value);
+      const shown = Number.isFinite(amount)
+        ? (money ? '$' : '') + amount.toLocaleString(undefined, { maximumFractionDigits: 0 }) + (money ? '' : ' min')
+        : String(house.value);
+      return name + ' · ' + shown;
+    });
+    if (houses.length > 3) parts.push('+' + (houses.length - 3) + ' more');
+    return 'Hearted homes: ' + parts.join('  ·  ');
+  }
+
   function card(p, labels) {
     const wrapper = el('div', 'prefs-card');
     const head = el('div', 'prefs-card-head');
@@ -181,7 +210,7 @@ const PreferencesUI = (() => {
     const value = valueLine(p, labels);
     if (value) wrapper.append(el('div', 'prefs-value', value));
     if (p.applies_to) wrapper.append(el('div', 'prefs-applies', '↳ ' + p.applies_to));
-    const evidence = evidenceLine(p);
+    const evidence = p.kind === 'tolerance' ? toleranceEvidence(p) : evidenceLine(p);
     if (evidence) wrapper.append(el('div', 'prefs-evidence', evidence));
 
     const actions = el('div', 'prefs-actions');
@@ -293,7 +322,7 @@ const PreferencesUI = (() => {
     } else {
       const suggested = (profile.suggested || []).filter(p => p.kind !== 'shortlist');
       body.append(list(suggested, labels,
-        'No filter, theme or layer suggestions yet. Ask a few questions in General Chat or House Chat; shortlist patterns appear in the Shortlist tab.',
+        'No filter, theme, layer or tolerance suggestions yet. Ask a few questions in General Chat or House Chat; shortlist patterns appear in the Shortlist tab.',
         'Suggestions are derived from typed query plans, the data layers you use and your shortlist. Nothing is applied until you confirm it.'));
     }
     renderTabs();

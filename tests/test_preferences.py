@@ -237,6 +237,107 @@ def test_shortlist_patterns_and_removal(fresh_db):
     assert _by_key(profile, "shortlist:city:pittsburgh") is None  # one saved home is not a pattern
 
 
+def _add_commute(conn, house_id, drive_min):
+    from services import commute
+
+    place = commute.get_work()
+    assert place is not None
+    key = commute.work_key(place, commute.enabled_modes())
+    conn.execute(
+        "INSERT INTO house_commute (house_id, work_key, work_label, drive_min) VALUES (?, ?, ?, ?)",
+        [house_id, key, place.label, drive_min],
+    )
+
+
+def test_tolerance_needs_two_hearted_homes_above_a_confirmed_budget(fresh_db):
+    conn = fresh_db.get_conn()
+    _add_house(conn, "h1", price=410000, favorite=True)
+    _add_house(conn, "h2", price=430000, favorite=True)
+    _add_house(conn, "h3", price=470000, favorite=True)
+    for i in range(3):
+        _turn(session=f"s{i % 2}", turn=f"price{i}")
+    preferences.confirm("filter:max_price")
+
+    # One home above the ceiling is an outlier, not a tolerance.
+    assert _by_key(preferences.profile(), "tolerance:max_price") is None
+
+    _add_house(conn, "h4", price=487300, favorite=False)
+    preferences.record_favorite("h4", True)
+    preferences.rebuild()
+    profile = preferences.profile()
+    tolerance = _by_key(profile, "tolerance:max_price")
+    assert tolerance["kind"] == "tolerance" and tolerance["status"] == "suggested"
+    assert tolerance["value"]["stated"] == 450000
+    assert tolerance["value"]["suggested"] == 490000
+    assert tolerance["value"]["above"] == 2 and tolerance["value"]["known"] == 4
+    assert "2 of 4 hearted homes" in tolerance["why"]
+    assert "$487,300" in tolerance["why"]
+    assert {house["address"] for house in tolerance["value"]["houses"]} == {"h3 Main St", "h4 Main St"}
+    assert profile["summary"]["tolerances"][0]["key"] == "tolerance:max_price"
+    json.dumps(profile)
+
+    profile = preferences.confirm("tolerance:max_price")
+    assert _by_key(profile, "tolerance:max_price") is None
+    budget = _by_key(profile, "filter:max_price")
+    assert budget["status"] == "confirmed"
+    assert budget["value"]["median"] == 490000
+    assert budget["label"] == "Price ceiling around $490,000"
+
+
+def test_tolerance_can_be_dismissed_and_tried_again(fresh_db):
+    conn = fresh_db.get_conn()
+    _add_house(conn, "h1", price=410000, favorite=True)
+    _add_house(conn, "h2", price=470000, favorite=True)
+    _add_house(conn, "h3", price=480000, favorite=True)
+    for i in range(3):
+        _turn(session=f"s{i % 2}", turn=f"t{i}")
+    preferences.confirm("filter:max_price")
+    assert _by_key(preferences.profile(), "tolerance:max_price")["status"] == "suggested"
+
+    profile = preferences.dismiss("tolerance:max_price", days=30)
+    dismissed = _by_key(profile, "tolerance:max_price")
+    assert dismissed["status"] == "dismissed" and dismissed["suppressed_until"]
+    preferences.rebuild()
+    assert _by_key(preferences.profile(), "tolerance:max_price")["status"] == "dismissed"
+
+    preferences.dismiss("tolerance:max_price", days=0)
+    preferences.rebuild()
+    assert _by_key(preferences.profile(), "tolerance:max_price")["status"] == "suggested"
+
+
+def test_tolerance_compares_a_confirmed_commute_limit_with_hearted_drive_times(fresh_db):
+    conn = fresh_db.get_conn()
+    fresh_db.set_setting("work_location", {"lat": 40.4406, "lon": -79.9959, "label": "Office"})
+    for house_id, drive_min in (("h1", 25), ("h2", 35), ("h3", 42)):
+        _add_house(conn, house_id, favorite=True)
+        _add_commute(conn, house_id, drive_min)
+    for i in range(3):
+        _turn(
+            session=f"c{i % 2}",
+            turn=f"commute{i}",
+            filters=["house_commute.drive_min <= 30"],
+            required_tables=["house_commute"],
+            semantic_keys=["house_commute_drive"],
+        )
+    preferences.confirm("filter:max_commute_drive")
+
+    tolerance = _by_key(preferences.profile(), "tolerance:max_commute_drive")
+    assert tolerance is not None and tolerance["status"] == "suggested"
+    assert tolerance["value"]["stated"] == 30
+    assert tolerance["value"]["suggested"] == 45
+    assert tolerance["value"]["above"] == 2
+    assert "2 of 3 hearted homes with a drive time" in tolerance["why"]
+    assert "42 min" in tolerance["why"]
+    assert {house["value"] for house in tolerance["value"]["houses"]} == {35, 42}
+
+    profile = preferences.confirm("tolerance:max_commute_drive")
+    assert _by_key(profile, "tolerance:max_commute_drive") is None
+    commute = _by_key(profile, "filter:max_commute_drive")
+    assert commute["status"] == "confirmed"
+    assert commute["value"]["median"] == 45
+    assert commute["label"] == "Commute under 45 min"
+
+
 def test_favorite_toggle_re_add_is_reflected_in_the_shortlist(reference_data):
     preferences.record_favorite("h1", True)
     preferences.record_favorite("h2", True)

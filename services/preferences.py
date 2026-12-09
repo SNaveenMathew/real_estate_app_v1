@@ -17,6 +17,8 @@ explicit UI actions into **signals**, then aggregates the signals into
 * ``layer:*`` — a data layer the person keeps reaching for ("commute",
   "market & valuation", "census demographics").
 * ``shortlist:*`` — a pattern across the homes they actually hearted.
+* ``tolerance:*`` — the gap between a confirmed price ceiling or commute
+  limit and the homes they actually hearted.
 * ``bundle:*`` — a recurring *combination* of filters, themes and layers, plus
   one ``bundle:search_profile`` summary.  This is the part that answers "the
   combination of filters, data layers and themes", not just single counts.
@@ -169,8 +171,20 @@ _LAYER_LABELS: dict[str, str] = {
 #: theme key, label, concept-key fragments, tables, keyword fallbacks.
 _THEME_RULES: tuple[tuple[str, str, tuple[str, ...], tuple[str, ...], tuple[str, ...]], ...] = (
     ("walkability", "Walkability", ("walk", "pedestrian"), (), ("walk", "walkable", "walkability", "pedestrian")),
-    ("commute", "Commute", ("commute", "drive_min", "transit_min"), ("house_commute",), ("commute", "drive to work", "traffic")),
-    ("safety", "Crime & safety", ("crime", "safety", "violent"), ("crime_incidents",), ("crime", "safe", "safety", "unsafe")),
+    (
+        "commute",
+        "Commute",
+        ("commute", "drive_min", "transit_min"),
+        ("house_commute",),
+        ("commute", "drive to work", "traffic"),
+    ),
+    (
+        "safety",
+        "Crime & safety",
+        ("crime", "safety", "violent"),
+        ("crime_incidents",),
+        ("crime", "safe", "safety", "unsafe"),
+    ),
     (
         "natural_hazard",
         "Natural hazard risk",
@@ -194,8 +208,20 @@ _THEME_RULES: tuple[tuple[str, str, tuple[str, ...], tuple[str, ...], tuple[str,
         ("transit", "bus", "subway", "light rail", "train"),
     ),
     ("bikeability", "Bikeability", ("bike",), ("bike_routes",), ("bike", "biking", "cycling")),
-    ("affordability", "Affordability", ("afford", "hoa", "tax"), (), ("affordable", "affordability", "hoa", "taxes", "tax")),
-    ("size", "Space & layout", ("sqft", "beds", "baths", "lot"), (), ("square feet", "sqft", "bedroom", "bedrooms", "bathroom", "bathrooms", "lot size")),
+    (
+        "affordability",
+        "Affordability",
+        ("afford", "hoa", "tax"),
+        (),
+        ("affordable", "affordability", "hoa", "taxes", "tax"),
+    ),
+    (
+        "size",
+        "Space & layout",
+        ("sqft", "beds", "baths", "lot"),
+        (),
+        ("square feet", "sqft", "bedroom", "bedrooms", "bathroom", "bathrooms", "lot size"),
+    ),
     (
         "condition",
         "Condition & age",
@@ -203,7 +229,13 @@ _THEME_RULES: tuple[tuple[str, str, tuple[str, ...], tuple[str, ...], tuple[str,
         (),
         ("renovation", "renovated", "condition", "year built", "age", "fixer"),
     ),
-    ("demographics", "Demographics", ("population", "demographic", "income", "density"), ("census_tracts", "census_msa"), ("population", "demographics", "income", "density")),
+    (
+        "demographics",
+        "Demographics",
+        ("population", "demographic", "income", "density"),
+        ("census_tracts", "census_msa"),
+        ("population", "demographics", "income", "density"),
+    ),
     ("property_notes", "Listing notes", (), (), ("description", "notes", "listing")),
     ("linked_data", "Linked datasets", (), (), ("linked data", "dataset")),
 )
@@ -359,10 +391,46 @@ def _session_of(signal: dict) -> str:
 
 
 _GENERIC_AREA_WORDS = {
-    "the", "this", "that", "these", "those", "my", "our", "a", "an", "all", "any",
-    "saved", "dataset", "data", "list", "area", "map", "city", "county", "metro", "neighborhood",
-    "house", "houses", "home", "homes", "property", "properties", "result", "results", "search",
-    "rankings", "ranking", "walk", "score", "price", "beds", "baths", "sqft", "size", "budget",
+    "the",
+    "this",
+    "that",
+    "these",
+    "those",
+    "my",
+    "our",
+    "a",
+    "an",
+    "all",
+    "any",
+    "saved",
+    "dataset",
+    "data",
+    "list",
+    "area",
+    "map",
+    "city",
+    "county",
+    "metro",
+    "neighborhood",
+    "house",
+    "houses",
+    "home",
+    "homes",
+    "property",
+    "properties",
+    "result",
+    "results",
+    "search",
+    "rankings",
+    "ranking",
+    "walk",
+    "score",
+    "price",
+    "beds",
+    "baths",
+    "sqft",
+    "size",
+    "budget",
 }
 
 
@@ -444,6 +512,27 @@ def _confidence_label(value: float) -> str:
     if value >= 0.4:
         return "emerging"
     return "weak"
+
+
+def _as_number(value: Any) -> float | None:
+    """A finite number from JSON or DuckDB, never a bool and never NaN."""
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _pref_number(pref: dict | None) -> float | None:
+    """The number a numeric filter preference states: its median, or a scalar override."""
+    value = (pref or {}).get("value") or {}
+    for field_name in ("value", "median"):
+        number = _as_number(value.get(field_name))
+        if number is not None:
+            return number
+    return None
 
 
 # ── plan → signal facts ───────────────────────────────────────────────────────
@@ -661,8 +750,7 @@ def _theme_keys(
         key
         for key in keys
         if not any(
-            token in key
-            for token in ("missing", "inventory", "count", "metadata", "unloaded", "schema", "membership")
+            token in key for token in ("missing", "inventory", "count", "metadata", "unloaded", "schema", "membership")
         )
     }
     mapped = {
@@ -876,7 +964,11 @@ def _bundle_label(keys: list[str], labels: dict[str, str]) -> str:
     cats = {k.split(":", 1)[0] for k in keys}
     parts = [labels.get(k, _human_concept(k.split(":", 1)[-1])) for k in keys]
     if cats == {"filter"}:
-        return f"Usually combine {parts[0].lower()} with {parts[1].lower()}" if len(parts) == 2 else "Recurring filter combination"
+        return (
+            f"Usually combine {parts[0].lower()} with {parts[1].lower()}"
+            if len(parts) == 2
+            else "Recurring filter combination"
+        )
     if "theme" in cats and "filter" in cats:
         theme = parts[[k.split(":", 1)[0] for k in keys].index("theme")]
         filt = parts[[k.split(":", 1)[0] for k in keys].index("filter")]
@@ -1118,9 +1210,168 @@ def _collect_shortlist(conn, user_id: str) -> dict[str, dict]:
                 ts,
             )
     if len(walkable) >= 2:
-        add("shortlist:walkable", "Shortlisted walkable homes (Walk Score 70+)", {"min_walk_score": 70, "houses": len(walkable)}, len(walkable), walkable)
+        add(
+            "shortlist:walkable",
+            "Shortlisted walkable homes (Walk Score 70+)",
+            {"min_walk_score": 70, "houses": len(walkable)},
+            len(walkable),
+            walkable,
+        )
     if len(transit) >= 2:
-        add("shortlist:transit", "Shortlisted transit-rich homes (Transit Score 50+)", {"min_transit_score": 50, "houses": len(transit)}, len(transit), transit)
+        add(
+            "shortlist:transit",
+            "Shortlisted transit-rich homes (Transit Score 50+)",
+            {"min_transit_score": 50, "houses": len(transit)},
+            len(transit),
+            transit,
+        )
+    return out
+
+
+def _favorite_tolerance_rows(conn, user_id: str, *, with_commute: bool) -> list:
+    """Hearted homes plus the price or current-work drive time used by a tolerance."""
+    if with_commute:
+        try:
+            from services import commute as commute_service
+
+            place = commute_service.get_work()
+            key = commute_service.work_key(place, commute_service.enabled_modes()) if place else None
+        except Exception:
+            key = None
+        if not key:
+            return []
+        try:
+            return conn.execute(
+                """
+                SELECT f.house_id, h.address, h.city, h.price, f.created_at, c.drive_min
+                FROM user_favorites f
+                JOIN houses h ON h.house_id = f.house_id
+                LEFT JOIN house_commute c ON c.house_id = f.house_id AND c.work_key = ?
+                WHERE f.user_id = ?
+                ORDER BY f.created_at, f.house_id
+                """,
+                [key, user_id],
+            ).fetchall()
+        except Exception:
+            return []  # commute is optional; a missing estimate is not a tolerance signal
+    return conn.execute(
+        """
+        SELECT f.house_id, h.address, h.city, h.price, f.created_at, NULL
+        FROM user_favorites f JOIN houses h ON h.house_id = f.house_id
+        WHERE f.user_id = ?
+        ORDER BY f.created_at, f.house_id
+        """,
+        [user_id],
+    ).fetchall()
+
+
+def _add_tolerance(out: dict[str, dict], rows: list, metric: str, stated: float, total: int) -> None:
+    """Build one price or commute tolerance from at least two over-limit hearts."""
+    if len(rows) < 2:
+        return
+    known: list[tuple] = []
+    over: list[tuple] = []
+    for house_id, address, city, price, created, drive_min in rows:
+        amount = _as_number(price if metric == "max_price" else drive_min)
+        if amount is None:
+            continue
+        item = (house_id, address, city, created, amount)
+        known.append(item)
+        if amount > stated:
+            over.append(item)
+    if len(over) < 2:
+        return  # one expensive heart is an outlier, not a tolerance
+    highest = max(item[4] for item in over)
+    step = 5_000 if metric == "max_price" else 5
+    suggested = math.ceil(highest / step) * step
+    if suggested <= stated:
+        return
+    over.sort(key=lambda item: (-item[4], item[0]))
+    houses = [
+        {
+            "house_id": house_id,
+            "address": address or city or house_id,
+            "value": amount,
+            "over_by": amount - stated,
+        }
+        for house_id, address, city, _created, amount in over[:8]
+    ]
+    evidence = [
+        {
+            "at": _iso(created) if created else None,
+            "agent": "shortlist",
+            "session": "saved home",
+            "house_id": house_id,
+            "address": address or city or house_id,
+            "value": amount,
+            "over_by": amount - stated,
+        }
+        for house_id, address, city, created, amount in over[:8]
+    ]
+    dates = [item[3] for item in over if item[3] is not None]
+    last_seen = max(dates) if dates else None
+    first_seen = min(dates) if dates else None
+    days = len({(d.date() if isinstance(d, datetime) else d).isoformat() for d in dates}) or 1
+    if metric == "max_price":
+        criterion_key = "filter:max_price"
+        basis = "hearted homes" if len(known) == total else "hearted homes with a price"
+        label = f"Raise the price ceiling to {_money(suggested)}"
+        summary = (
+            f"{len(over)} of {len(known)} {basis} cost more than your stated "
+            f"{_money(stated)} ceiling. The highest is {_money(highest)}."
+        )
+    else:
+        criterion_key = "filter:max_commute_drive"
+        label = f"Allow a {_number(suggested)} min commute"
+        summary = (
+            f"{len(over)} of {len(known)} hearted homes with a drive time are over your stated "
+            f"{_number(stated)} min limit. The longest is {_number(highest)} min."
+        )
+    key = f"tolerance:{metric}"
+    out[key] = {
+        "preference_key": key,
+        "kind": "tolerance",
+        "label": label,
+        "value": {
+            "criterion": metric,
+            "criterion_key": criterion_key,
+            "metric": metric,
+            "stated": stated,
+            "suggested": suggested,
+            "above": len(over),
+            "known": len(known),
+            "total": total,
+            "highest": highest,
+            "houses": houses,
+            "summary": summary,
+        },
+        "occurrences": len(over),
+        "sessions": 1,
+        "days": days,
+        "first_seen_at": first_seen,
+        "last_seen_at": last_seen,
+        "confidence": _confidence(len(over), 1, last_seen, strong=True),
+        "evidence": evidence,
+        "agents": ["shortlist"],
+    }
+
+
+def _collect_tolerances(conn, user_id: str, existing: dict[str, dict]) -> dict[str, dict]:
+    """Compare a confirmed budget or commute limit with the homes actually hearted."""
+    price_pref = existing.get("filter:max_price")
+    drive_pref = existing.get("filter:max_commute_drive")
+    price_limit = _pref_number(price_pref) if (price_pref or {}).get("status") == "confirmed" else None
+    drive_limit = _pref_number(drive_pref) if (drive_pref or {}).get("status") == "confirmed" else None
+    if price_limit is None and drive_limit is None:
+        return {}
+    memory.backfill_favorites(conn, user_id)
+    out: dict[str, dict] = {}
+    if price_limit is not None:
+        rows = _favorite_tolerance_rows(conn, user_id, with_commute=False)
+        _add_tolerance(out, rows, "max_price", price_limit, len(rows))
+    if drive_limit is not None:
+        rows = _favorite_tolerance_rows(conn, user_id, with_commute=True)
+        _add_tolerance(out, rows, "max_commute_drive", drive_limit, len(rows))
     return out
 
 
@@ -1177,8 +1428,9 @@ def rebuild(user_id: str = DEFAULT_USER) -> dict:
     individual = {key: _candidate_from_agg(agg) for key, agg in aggs.items() if _passes(agg)}
     bundles = _collect_bundles(signals, individual)
     shortlist = _collect_shortlist(conn, user_id)
+    tolerances = _collect_tolerances(conn, user_id, existing)
 
-    candidates = {**individual, **bundles, **shortlist}
+    candidates = {**individual, **bundles, **shortlist, **tolerances}
     merged = _merge_decisions(candidates, existing)
 
     for pref in merged:
@@ -1395,7 +1647,15 @@ def record_route(mode: str, *, start: str, end: str, city: str = "", user_id: st
     key = f"route:{mode}:{_slug(start)}:{_slug(end)}:{_now().date().isoformat()}"
     return record_event(
         "route_requested",
-        {"agent": "app", "mode": mode, "start": str(start)[:200], "end": str(end)[:200], "city": str(city)[:120], "theme_keys": [theme], "layer_keys": [layer]},
+        {
+            "agent": "app",
+            "mode": mode,
+            "start": str(start)[:200],
+            "end": str(end)[:200],
+            "city": str(city)[:120],
+            "theme_keys": [theme],
+            "layer_keys": [layer],
+        },
         idempotency_key=key,
         user_id=user_id,
     )
@@ -1449,6 +1709,8 @@ def _public(pref: dict) -> dict:
     kind = pref["kind"]
     if kind == "shortlist":
         why = f"Across {pref['occurrences']} saved homes you hearted."
+    elif kind == "tolerance":
+        why = str((pref.get("value") or {}).get("summary") or "A stated limit and your hearted homes disagree.")
     elif kind == "bundle":
         why = f"These appeared together in {pref['occurrences']} searches across {pref['sessions']} sessions."
     else:
@@ -1457,8 +1719,10 @@ def _public(pref: dict) -> dict:
             f"({pref['days']} {'day' if pref['days'] == 1 else 'days'}); last {_human_age(pref.get('last_seen_at')) or 'recently'}."
         )
     applies = None
-    if kind == "filter" and pref["status"] == "confirmed" and (
-        pref["preference_key"].startswith("filter:city:") or pref["preference_key"].startswith("filter:zip:")
+    if (
+        kind == "filter"
+        and pref["status"] == "confirmed"
+        and (pref["preference_key"].startswith("filter:city:") or pref["preference_key"].startswith("filter:zip:"))
     ):
         applies = "Fills an unstated area on new house-ranking questions."
     return {
@@ -1469,6 +1733,7 @@ def _public(pref: dict) -> dict:
             "theme": "Theme",
             "layer": "Data layer",
             "shortlist": "Shortlist",
+            "tolerance": "Tolerance",
             "bundle": "Combination",
         }.get(kind, "Preference"),
         "label": pref["label"],
@@ -1544,6 +1809,7 @@ def profile(user_id: str = DEFAULT_USER) -> dict:
             "top_themes": top("theme"),
             "top_layers": top("layer"),
             "shortlist": top("shortlist"),
+            "tolerances": top("tolerance"),
             "combinations": [p for p in active if p["kind"] == "bundle" and p["key"] != "bundle:search_profile"][:3],
         },
         "confirmed": confirmed,
@@ -1563,6 +1829,96 @@ def profile(user_id: str = DEFAULT_USER) -> dict:
     }
 
 
+def _rebuild_quietly(user_id: str = DEFAULT_USER) -> None:
+    """Refresh derived suggestions without turning a saved decision into an HTTP error."""
+    try:
+        rebuild(user_id)
+    except Exception:
+        logger.debug("preferences: rebuild after confirm failed", exc_info=True)
+
+
+def _confirm_tolerance(conn, pref: dict, *, user_id: str) -> dict:
+    """Accept a tolerance by widening the underlying budget/commute filter."""
+    data = dict(pref.get("value") or {})
+    criterion_key = str(data["criterion_key"])
+    suggested = _as_number(data.get("suggested"))
+    if suggested is None:
+        raise KeyError(pref["preference_key"])
+    target = memory.get_preference(conn, criterion_key, user_id)
+    current_limit = _pref_number(target)
+    now = _now()
+
+    # The stated limit moved above the old suggestion while the card was open.
+    # There is nothing to widen; drop the stale card and let rebuild re-evaluate.
+    if current_limit is not None and suggested <= current_limit:
+        memory.delete_preference(conn, pref["preference_key"], user_id)
+        _rebuild_quietly(user_id)
+        return profile(user_id)
+
+    value = dict((target or {}).get("value") or {})
+    metric = criterion_key.split(":", 1)[1]
+    value["metric"] = metric
+    value["median"] = suggested
+    prior_max = _as_number(value.get("max"))
+    value["max"] = max(prior_max, suggested) if prior_max is not None else suggested
+    if _as_number(value.get("min")) is None:
+        value["min"] = suggested
+    if "value" in value and not isinstance(value.get("value"), dict):
+        value["value"] = suggested
+    samples = [n for n in (_as_number(v) for v in (value.get("samples") or [])) if n is not None]
+    value["samples"] = sorted(set(samples) | {suggested})[-12:]
+    label, _ = _label_for_filter(criterion_key, [suggested])
+
+    if target:
+        updated = {
+            **target,
+            "label": label,
+            "value": value,
+            "status": "confirmed",
+            "source": "confirmed",
+            "decided_at": now,
+            "suppressed_until": None,
+            "updated_at": now,
+        }
+    else:
+        updated = {
+            "preference_key": criterion_key,
+            "kind": "filter",
+            "label": label,
+            "value": value,
+            "status": "confirmed",
+            "source": "confirmed",
+            "confidence": float(pref.get("confidence") or 0),
+            "occurrences": int(pref.get("occurrences") or 0),
+            "sessions": 1,
+            "days": int(pref.get("days") or 1),
+            "first_seen_at": pref.get("first_seen_at"),
+            "last_seen_at": pref.get("last_seen_at"),
+            "decided_at": now,
+            "suppressed_until": None,
+            "updated_at": now,
+            "evidence": list(pref.get("evidence") or []),
+            "agents": ["shortlist"],
+        }
+    memory.upsert_preference(conn, updated, user_id)
+    memory.delete_preference(conn, pref["preference_key"], user_id)
+    record_event(
+        "preference_confirmed",
+        {
+            "agent": "app",
+            "preference_key": pref["preference_key"],
+            "criterion_key": criterion_key,
+            "value": value,
+            "tolerance": True,
+        },
+        idempotency_key=f"confirm:{pref['preference_key']}:{now.isoformat()}",
+        rebuild_after=False,
+        user_id=user_id,
+    )
+    _rebuild_quietly(user_id)
+    return profile(user_id)
+
+
 def confirm(preference_key: str, value: Any = None, *, user_id: str = DEFAULT_USER) -> dict:
     """Confirm a suggestion; a confirmed preference is durable until reset or deletion."""
     conn = _conn()
@@ -1570,6 +1926,13 @@ def confirm(preference_key: str, value: Any = None, *, user_id: str = DEFAULT_US
     pref = memory.get_preference(conn, preference_key, user_id)
     if not pref:
         raise KeyError(preference_key)
+    if pref["kind"] == "tolerance":
+        data = pref.get("value") or {}
+        if (
+            data.get("criterion_key") in ("filter:max_price", "filter:max_commute_drive")
+            and _as_number(data.get("suggested")) is not None
+        ):
+            return _confirm_tolerance(conn, pref, user_id=user_id)
     current = dict(pref.get("value") or {})
     if value is not None:
         if isinstance(value, dict):
@@ -1596,6 +1959,11 @@ def confirm(preference_key: str, value: Any = None, *, user_id: str = DEFAULT_US
         rebuild_after=False,
         user_id=user_id,
     )
+    # Confirming a budget or commute limit is the input a tolerance compares
+    # against, so derive that suggestion immediately instead of waiting for the
+    # next chat turn or a manual re-scan.
+    if preference_key in ("filter:max_price", "filter:max_commute_drive"):
+        _rebuild_quietly(user_id)
     return profile(user_id)
 
 
@@ -1730,7 +2098,10 @@ def _is_candidate_house_query(plan: Any, request: str) -> bool:
     if operation in {"avg", "sum", "count", "median", "min", "max", "membership"}:
         return False
     grouping = {str(g).lower() for g in (getattr(plan, "grouping", None) or [])}
-    if any(g.startswith(("houses.city", "houses.zip", "houses.county", "census_msa.name", "place_boundaries")) for g in grouping):
+    if any(
+        g.startswith(("houses.city", "houses.zip", "houses.county", "census_msa.name", "place_boundaries"))
+        for g in grouping
+    ):
         return False
     if list(getattr(plan, "resolved_entities", None) or []):
         return False
@@ -1738,7 +2109,13 @@ def _is_candidate_house_query(plan: Any, request: str) -> bool:
         low = str(fragment).lower()
         if any(
             column in low
-            for column in ("houses.city", "houses.zip", "houses.tract_fips", "census_msa.name", "cbsa_counties.county_name")
+            for column in (
+                "houses.city",
+                "houses.zip",
+                "houses.tract_fips",
+                "census_msa.name",
+                "cbsa_counties.county_name",
+            )
         ):
             return False
     keys = {str(k).lower() for k in (getattr(plan, "semantic_keys", None) or [])}
@@ -1763,8 +2140,7 @@ def apply_confirmed_defaults(plan: Any, request: str = "", user_id: str = DEFAUL
         confirmed = [
             p
             for p in memory.load_preferences(conn, user_id)
-            if p["status"] == "confirmed"
-            and p["preference_key"].startswith(("filter:city:", "filter:zip:"))
+            if p["status"] == "confirmed" and p["preference_key"].startswith(("filter:city:", "filter:zip:"))
         ]
     except Exception:
         return []
@@ -1803,7 +2179,9 @@ def apply_confirmed_defaults(plan: Any, request: str = "", user_id: str = DEFAUL
         # evidence strips these exact additions before the signal is written.
         plan._preference_default_fragments = list(getattr(plan, "_preference_default_fragments", []) or []) + [fragment]
         plan._preference_default_entities = list(getattr(plan, "_preference_default_entities", []) or []) + [entity]
-        plan._preference_defaults_applied = list(getattr(plan, "_preference_defaults_applied", []) or []) + [pref["preference_key"]]
+        plan._preference_defaults_applied = list(getattr(plan, "_preference_defaults_applied", []) or []) + [
+            pref["preference_key"]
+        ]
         plan.entities = sorted(set(getattr(plan, "entities", None) or []) | {column})
         applied.append(pref["preference_key"])
         break  # one area default is enough; stacking ZIP and city would over-narrow
