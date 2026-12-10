@@ -54,7 +54,7 @@ EXPOSE 8000
 
 # Health check to ensure service readiness
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
-    CMD curl -f http://localhost:8000/api/stats || exit 1
+    CMD curl -f http://localhost:8000/healthz || exit 1
 
 # Launch production server
 CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]
