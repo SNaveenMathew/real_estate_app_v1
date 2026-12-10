@@ -46,6 +46,62 @@ def plan(q, **kw):
     return build_query_plan(q, **kw)
 
 
+def test_sold_home_addresses_plan_over_sold_homes(fx):
+    """A sold-home address request must not fall through to the generic houses inventory."""
+    from agents.tools import _compile_sql_from_plan
+
+    p = plan("List every sold home in the entire country, with addresses.")
+    assert p.semantic_keys == ["sold_home_inventory"]
+    assert p.required_tables == ["sold_homes"]
+    assert p.operation == "lookup"
+    assert "sold_homes.address" in (p.select_expression or "")
+    sql = _compile_sql_from_plan(p)
+    assert "FROM sold_homes" in sql and "FROM houses" not in sql
+
+
+def test_sold_home_count_and_average_use_sold_homes(fx):
+    count = plan("How many sold homes are there?")
+    assert count.required_tables == ["sold_homes"] and count.operation == "count"
+    avg = plan("What is the average sold home price?")
+    assert avg.required_tables == ["sold_homes"] and avg.operation == "avg"
+
+
+def test_sold_home_address_does_not_reject_a_valid_commute_plan(fx):
+    """A null-policy check on a column shared with another concept is not an invented filter.
+
+    The commute rank plan projects houses.address, so the "exclude NULL" policy emits
+    ``houses.address IS NOT NULL``. sold_home_inventory also declares that column, which used to
+    make the guard report an unplanned filter on a valid, unchanged commute query.
+    """
+    from agents.tools import _compile_sql_from_plan, _validate_sql_against_plan
+
+    p = plan("Which houses have the shortest commute?")
+    assert p.semantic_keys == ["house_commute_drive", "house_inventory"]
+    sql = _compile_sql_from_plan(p)
+    assert "houses.address IS NOT NULL" in sql
+    _validate_sql_against_plan(sql, p)  # must not raise
+
+
+def test_an_unplanned_value_filter_on_a_semantic_column_is_still_rejected(fx):
+    """Removing null-policy checks must not weaken the invented-filter guard."""
+    from agents.tools import _compile_sql_from_plan, _validate_sql_against_plan
+
+    p = plan("Which houses have the shortest commute?")
+    sql = _compile_sql_from_plan(p).replace(" WHERE ", " WHERE houses.address = '1 Test St' AND ", 1)
+    with pytest.raises(ValueError, match="unplanned filter on semantic field 'address'"):
+        _validate_sql_against_plan(sql, p)
+
+
+def test_an_unplanned_null_test_on_an_unprojected_column_is_still_rejected(fx):
+    """The null-policy exemption covers projected columns only, not any Null test."""
+    from agents.tools import _compile_sql_from_plan, _validate_sql_against_plan
+
+    p = plan("Which houses have the shortest commute?")
+    sql = _compile_sql_from_plan(p).replace(" WHERE ", " WHERE houses.price IS NOT NULL AND ", 1)
+    with pytest.raises(ValueError, match="unplanned filter on semantic field 'price'"):
+        _validate_sql_against_plan(sql, p)
+
+
 def test_scope_filters_are_validated_and_escaped():
     from agents import query_scope as qs
 

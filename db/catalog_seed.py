@@ -1263,6 +1263,34 @@ for col, label in NRI_HAZARD_COLUMNS.items():
 
 SEMANTIC_GLOSSARY.update(
     {
+        "sold_home_inventory": _concept(
+            "sold_home_inventory",
+            ["sold_homes"],
+            ["sold home", "sold homes", "sold property", "sold properties"],
+            "Recorded sold-home transactions, including their addresses.",
+            columns=(
+                "sold_homes.address",
+                "sold_homes.city",
+                "sold_homes.state",
+                "sold_homes.sold_price",
+                "sold_homes.sold_date",
+            ),
+            operations=(
+                COUNT("sold_homes.sale_id"),
+                AVG("sold_homes.sold_price"),
+                MEDIAN("sold_homes.sold_price"),
+                MAX("sold_homes.sold_price"),
+                MIN("sold_homes.sold_price"),
+                LOOKUP(
+                    "sold_homes.address, sold_homes.city, sold_homes.state, sold_homes.sold_price, sold_homes.sold_date"
+                ),
+            ),
+            grain="sale",
+            default_operation="lookup",
+            # "sold home" contains the generic house_inventory alias "home"; keep the sold table as the only
+            # inventory source for an explicit sold-home request.
+            overrides=["house_inventory"],
+        ),
         "sold_price": _concept(
             "sold_price",
             ["sold_homes"],

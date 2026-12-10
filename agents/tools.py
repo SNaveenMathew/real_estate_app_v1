@@ -397,6 +397,31 @@ def _where_clause_text(low_sql: str) -> str:
     return " ".join(segments)
 
 
+_NULL_POLICY_TEST_RE = re.compile(r"\b(?P<column>(?:[a-z_][a-z0-9_]*\.)?[a-z_][a-z0-9_]*)\s+is\s+not\s+null\b")
+
+
+def _strip_null_policy_tests(where_low: str, projected_columns: set[str]) -> str:
+    """Remove ``<column> IS NOT NULL`` checks for columns the plan projects.
+
+    The compiler's "exclude NULL" policy emits exactly this predicate for every
+    projected column. It only drops rows that have no value for a column the
+    plan already returns; it never narrows the result by entity, scope, date or
+    value. The invented-filter scan must not read it as a filter, or a valid
+    plan is rejected as soon as a projected column also belongs to another
+    concept (for example sold_homes.address in sold_home_inventory).
+
+    The exemption is deliberately narrow: a null test on a semantic column the
+    plan does not project is still an unplanned row filter and still fails. A
+    real value filter such as ``houses.address = '1 Test St'`` is untouched.
+    """
+
+    def _drop_unless_projected(match: re.Match) -> str:
+        column = match.group("column")
+        return " " if column.split(".")[-1] in projected_columns else match.group(0)
+
+    return _NULL_POLICY_TEST_RE.sub(_drop_unless_projected, where_low)
+
+
 def _sql_has_filter_atom(atom: str, low_sql: str, planned_tables: set[str], columns_of) -> bool:
     """Return True if a normalized semantic filter atom appears in SQL (accepting unambiguous unqualified columns)."""
     if atom in low_sql:
@@ -464,8 +489,18 @@ def _validate_sql_against_plan(sql: str, query_plan) -> None:
     # Detect scope filters on known semantic columns that the plan did not
     # select. Scoped to the WHERE clause only (see _where_clause_text) so a
     # required JOIN ... ON bridge from query_plan.required_relationships is
-    # never mistaken for an invented row filter.
-    where_low = _where_clause_text(low)
+    # never mistaken for an invented row filter. Null-policy checks on projected
+    # columns are removed first (see _strip_null_policy_tests): they are
+    # completeness guards, not narrowing predicates.
+    projected_columns = {
+        token.lower()
+        for token in re.findall(
+            r"\b(?:[A-Za-z_][A-Za-z0-9_]*\.)?[A-Za-z_][A-Za-z0-9_]*\b",
+            query_plan.select_expression or "",
+        )
+    }
+    projected_columns |= {column.split(".")[-1] for column in projected_columns}
+    where_low = _strip_null_policy_tests(_where_clause_text(low), projected_columns)
     semantic_filter_columns = {}
     for key, item in schema.SEMANTIC_GLOSSARY.items():
         if item.get("scope_guard") is False:
