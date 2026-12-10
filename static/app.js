@@ -142,7 +142,8 @@ async function loadHouses() {
 
 async function updateStatsBadge() {
   try {
-    const resp = await fetch('/api/stats');
+    const resp = await fetch('/api/stats', { headers: await ownerHeaders() });
+    if (!resp.ok) throw new Error(`${resp.status} ${resp.statusText}`);
     const s = await resp.json();
     document.getElementById('stats-badge').textContent =
       `${s.houses} houses · ${s.nri_tracts.toLocaleString()} NRI tracts · ${s.vector_documents} docs`;

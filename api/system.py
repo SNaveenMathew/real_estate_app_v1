@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends, Response
 
+from api.auth import require_owner
 from config import settings
 import db.duckdb_store as store
 import db.vector_store as vs
@@ -11,8 +12,16 @@ import db.vector_store as vs
 router = APIRouter(tags=["system"])
 
 
-@router.get("/api/stats")
-def stats():
+@router.get("/healthz", include_in_schema=False)
+def healthz():
+    """Shared liveness endpoint for container and process health checks."""
+    return {"status": "ok"}
+
+
+@router.get("/api/stats", dependencies=[Depends(require_owner)])
+def stats(response: Response):
+    """Application counts for the map badge; the owner bearer token is required."""
+    response.headers["Cache-Control"] = "no-store"
     houses = store.query("SELECT COUNT(*) as n FROM houses").iloc[0]["n"]
     tracts = store.query("SELECT COUNT(*) as n FROM nri_tracts").iloc[0]["n"]
     sold = store.query("SELECT COUNT(*) as n FROM sold_homes").iloc[0]["n"]

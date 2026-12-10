@@ -21,8 +21,10 @@ from __future__ import annotations
 import hmac
 import ipaddress
 import logging
+import os
 import secrets
 import socket
+import subprocess
 import threading
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -45,6 +47,72 @@ def _token_path() -> Path:
     return Path(settings.duckdb_path).parent / ".owner_token"
 
 
+def _windows_principal() -> str:
+    """The current Windows account in ``DOMAIN\\user`` form."""
+    user = (os.environ.get("USERNAME") or "").strip()
+    domain = (os.environ.get("USERDOMAIN") or "").strip()
+    if not user:
+        raise OSError("cannot determine the current Windows user")
+    return f"{domain}\\{user}" if domain and "\\" not in user else user
+
+
+def _restrict_token_file(path: Path) -> None:
+    """Make the token file owner-only.  Raise OSError when that cannot be guaranteed.
+
+    ``Path.chmod(0o600)`` is effective on POSIX.  On Windows it only changes the
+    read-only flag, so an inherited ACL can still let other local users read the
+    token.  ``icacls`` replaces the inherited ACL with one explicit grant to the
+    current account.  A file that cannot be restricted is removed by the caller,
+    so a readable token is never kept on disk.
+    """
+    if os.name != "nt":
+        path.chmod(0o600)
+        return
+    principal = _windows_principal()
+    commands = (("/reset",), ("/inheritance:r", "/grant:r", f"{principal}:F"))
+    for command in commands:
+        try:
+            result = subprocess.run(
+                ["icacls", str(path), *command],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=15,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise OSError(f"icacls could not run for {path}: {exc}") from exc
+        if result.returncode != 0:
+            detail = (result.stderr or result.stdout or "").strip()
+            raise OSError(f"icacls could not restrict {path}: {detail[:300]}")
+
+
+def _save_token(path: Path, token: str) -> None:
+    """Persist a token only after its ACL is restricted."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.touch(exist_ok=True)
+    _restrict_token_file(path)
+    path.write_text(token, encoding="utf-8")
+
+
+def _retire_unused_token_file(path: Path) -> None:
+    """Remove a leftover token file when ``OWNER_TOKEN`` supplies the token.
+
+    The file is not used in that mode, but it can still contain an old secret.  Delete it, or at
+    least restrict it when deletion is not allowed.
+    """
+    if not path.exists():
+        return
+    try:
+        path.unlink()
+        return
+    except OSError:
+        pass
+    try:
+        _restrict_token_file(path)
+    except OSError:
+        logger.warning("stale owner token file could not be removed or restricted: %s", path, exc_info=True)
+
+
 def owner_token() -> str:
     """Return the single owner token, generating and saving one if needed."""
     global _cached_token, _cached_key
@@ -56,6 +124,8 @@ def owner_token() -> str:
     with _lock:
         if _cached_token and _cached_key == key:
             return _cached_token
+        if configured:
+            _retire_unused_token_file(path)
         token = configured
         if not token:
             try:
@@ -64,17 +134,32 @@ def owner_token() -> str:
                 pass
             except OSError:
                 logger.warning("owner token file could not be read: %s", path, exc_info=True)
+            if token:
+                try:
+                    _restrict_token_file(path)
+                except OSError:
+                    logger.warning(
+                        "owner token file ACL could not be restricted; replacing it with a process-only token",
+                        exc_info=True,
+                    )
+                    try:
+                        path.unlink()
+                    except OSError:
+                        pass
+                    token = ""
         if not token:
             token = secrets.token_urlsafe(32)
             try:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(token, encoding="utf-8")
-                path.chmod(0o600)
+                _save_token(path, token)
             except OSError:
                 logger.warning(
-                    "owner token could not be saved; it is valid for this process only",
+                    "owner token could not be saved with owner-only access; it is valid for this process only",
                     exc_info=True,
                 )
+                try:
+                    path.unlink()
+                except OSError:
+                    pass
         _cached_token, _cached_key = token, key
         return token
 

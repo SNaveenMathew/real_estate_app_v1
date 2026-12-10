@@ -11,12 +11,13 @@ import logging
 import re
 from contextlib import asynccontextmanager
 from pathlib import Path
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI, Response
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
-from prometheus_client import make_asgi_app
+from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
+from api.auth import require_owner
 from config import settings
 import db.duckdb_store as store
 from observability import (
@@ -128,8 +129,14 @@ app.include_router(ontology_router)
 app.include_router(jobs_router)
 app.include_router(preferences_router)
 
-# Prometheus metrics endpoint
-app.mount("/metrics", make_asgi_app(), name="metrics")
+
+# Prometheus metrics endpoint.  Metrics expose request and model-usage detail, so they use the
+# same owner bearer token as the personal API even when the process binds to loopback.
+@app.get("/metrics", include_in_schema=False, dependencies=[Depends(require_owner)])
+@app.get("/metrics/", include_in_schema=False, dependencies=[Depends(require_owner)])
+def metrics():
+    """Expose Prometheus metrics; the owner bearer token is required."""
+    return Response(content=generate_latest(), media_type=CONTENT_TYPE_LATEST, headers={"Cache-Control": "no-store"})
 
 
 # ── Optional static UI serving (for standalone local dev runs) ───────────────

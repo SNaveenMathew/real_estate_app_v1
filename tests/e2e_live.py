@@ -410,8 +410,20 @@ check("NRI layer returns 200", r.status_code == 200, f"got {r.status_code}")
 r = requests.get(f"{BASE}/api/layers/crime_incidents", params=_bbox)
 check("Crime layer returns 200", r.status_code == 200, f"got {r.status_code}")
 
+r = requests.get(f"{BASE}/healthz")
+check("GET /healthz (shared liveness) returns 200", r.status_code == 200)
+
 r = requests.get(f"{BASE}/metrics")
-check("GET /metrics (Prometheus) returns 200", r.status_code == 200)
+check("GET /metrics without owner token returns 401", r.status_code == 401)
+
+r = requests.get(f"{BASE}/metrics", headers=AUTH)
+check("GET /metrics with owner token returns 200", r.status_code == 200)
+
+r = requests.get(f"{BASE}/api/stats")
+check("GET /api/stats without owner token returns 401", r.status_code == 401)
+
+r = requests.get(f"{BASE}/api/stats", headers=AUTH)
+check("GET /api/stats with owner token returns 200", r.status_code == 200)
 
 # ─── 19. Crime heat layer — year filter ──────────────────────────────────────
 section("19. Crime heat layer — year filter")
