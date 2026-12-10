@@ -131,7 +131,7 @@ architecture; the SQL agent queries physical tables only.
 │  ├─ /api/house/{id}/chat        House-specific agent                       │
 │  ├─ /api/chat                   General agent                              │
 │  ├─ /api/chat/progress/{turn_id}  Live agent step progress (SSE)           │
-│  ├─ /metrics                    Prometheus metrics endpoint                │
+│  ├─ /metrics                    Prometheus metrics (owner token required)   │
 │  └─ /api/house/{id}/photo       Photo upload                               │
 └───────────────┬───────────────────────────────────────┬────────────────────┘
                 │                                       │
@@ -593,9 +593,10 @@ for that browser tab. Set `OWNER_TOKEN` to choose the token, or leave it blank a
 at `data/.owner_token`. The server binds to `127.0.0.1` by default.
 
 The chat progress stream and `/api/agent/status` stay open: they write no personal data, and the browser's
-`EventSource` cannot send an `Authorization` header. The map-layer, NRI, ontology, jobs, stats and dataset
-admin routes also stay open because they serve shared catalog or server data, not personal signals. A
-deployment that exposes the server should protect those shared-data routes separately.
+`EventSource` cannot send an `Authorization` header. The map-layer, NRI, ontology, jobs and dataset admin
+routes also stay open because they serve shared catalog or server data, not personal signals. `/api/stats`
+and `/metrics` require the owner token because they expose server and model-usage detail. A deployment
+that exposes the server should protect the remaining shared-data routes separately.
 
 **What changes in chat.** Confirmed preferences can appear as precedence-aware context in both agents'
 prompts. A confirmed city or ZIP can also fill an *unstated* area on an individual-house ranking query.
@@ -1228,8 +1229,11 @@ data/
 
 The app auto-starts a local Phoenix trace collector when
 `PHOENIX_ENABLED=true` (the default in `.env.example`) and exposes
-Prometheus-compatible metrics at `/metrics`. If Phoenix is already listening on
-the configured port, the app reuses it and does not start a second process.
+Prometheus-compatible metrics at `/metrics`. The metrics route requires the same
+owner bearer token as the personal API, so a scraper must send it. The generated
+`.owner_token` file is readable by the owner only; on Windows the app sets an
+owner-only ACL. If Phoenix is already listening on the configured port, the app
+reuses it and does not start a second process.
 
 - Trace collection is configured via `PHOENIX_COLLECTOR_ENDPOINT`, `PHOENIX_PROTOCOL`,
   and `PHOENIX_UI_URL`
@@ -1260,7 +1264,8 @@ The browser uses these main endpoints:
 | `GET /api/house/{id}/documents` | List stored documents and photos for a house |
 | `POST /api/house/{id}/photo` | Upload a photo for a house |
 | `GET /api/nri/{tract_fips}` | Return NRI hazard breakdown and scores for a tract |
-| `GET /api/stats` | Application statistics (house count, favorites, data coverage) |
+| `GET /healthz` | Shared liveness check (no token) |
+| `GET /api/stats` | Application statistics (requires the owner token) |
 | `GET /api/layers/crime` | Return the viewport's severity-weighted crime grid |
 | `GET /api/layers/nri` | Return NRI tract geometry and attributes |
 | `GET /api/layers/bike` | Return BikePGH features for the current viewport |
@@ -1273,7 +1278,7 @@ The browser uses these main endpoints:
 | `GET /api/chat/progress/{turn_id}/stream` | Server-Sent Events stream of step progress updates |
 | `GET /api/agent/status` | Is the model reachable, and how busy is the agent queue? |
 | `GET /api/preferences` | Reviewable preference profile (facts, summary, suggestions, decisions) |
-| `GET /metrics` | Expose Prometheus metrics |
+| `GET /metrics` | Expose Prometheus metrics (requires the owner token) |
 
 ---
 
