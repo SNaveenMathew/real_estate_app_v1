@@ -7,7 +7,7 @@ and raw tool outputs from the same conversation turn (zero blind fast-pass).
 Gates:
   1. Conflict / Non-answer / Empty-evidence check
   2. Table / Provenance / Artifact integrity check
-  3. Quantitative number and address claim grounding (structured ToolEvidence or text)
+  3. Quantitative number, street-address and named-place claim grounding (structured ToolEvidence or text)
   4. Multi-entity direction comparison consistency + unconditional score bounds
   5. Deterministic grounded fallback, or a typed non-answer when no rows can recover
 """
@@ -298,9 +298,18 @@ _ADDRESS_SUFFIXES = {
 }
 _ADDRESS_SUFFIX_PATTERN = "|".join(sorted(_ADDRESS_SUFFIXES, key=len, reverse=True))
 _ADDRESS_RE = re.compile(
-    r"(?<![\w-])(\d{1,6}(?:-\d{1,6})?(?:st|nd|rd|th)?)\s+"
+    r"(?<![\w,.-])((?:\d{1,3}(?:,\d{3})+|\d{1,6})(?:-\d{1,6})?(?:st|nd|rd|th)?)\s+"
     r"((?:[A-Za-z][A-Za-z.'-]*\s+){0,4}?)"
     rf"({_ADDRESS_SUFFIX_PATTERN})\.?(?![\w])",
+    re.I,
+)
+# "Sq" is a real street suffix (Washington Sq), but it is also an area unit.
+# A match followed by mi/ft/feet/... is a measurement, not a street address.
+# The number grammar accepts a complete "1,500" (not the "500" inside it) and
+# the lookbehind rejects the "85" inside "1.85". The area guard covers
+# "1,500 square feet", "500 square feet" and "500 sq mi" as well.
+_AREA_UNIT_AFTER_SUFFIX_RE = re.compile(
+    r"\s*-?\s*(?:mi|ft|feet|foot|miles?|meters?|metres?|kilometers?|km)\b",
     re.I,
 )
 _DIRECTIONALS = {
@@ -317,7 +326,10 @@ _DIRECTIONALS = {
 
 def _canonical_address(number: str, name: str, suffix: str) -> str:
     """One spelling for an address: 100 North Main Street == 100 N Main St."""
-    parts = [str(int(p)) if p.isdigit() else p.lower() for p in number.lower().split("-")]
+    parts = []
+    for part in number.lower().split("-"):
+        clean = part.replace(",", "")
+        parts.append(str(int(clean)) if clean.isdigit() else part.lower())
     words = re.sub(r"[^a-z0-9]+", " ", name.lower()).split()
     words = [_DIRECTIONALS.get(word, word) for word in words]
     return " ".join(["-".join(parts), *words, _ADDRESS_SUFFIXES[suffix.lower().rstrip(".")]])
@@ -326,12 +338,67 @@ def _canonical_address(number: str, name: str, suffix: str) -> str:
 def _addresses_in_text(text: str) -> set[str]:
     if not text:
         return set()
-    return {_canonical_address(m.group(1), m.group(2), m.group(3)) for m in _ADDRESS_RE.finditer(str(text))}
+    found: set[str] = set()
+    source = str(text)
+    for match in _ADDRESS_RE.finditer(source):
+        suffix = match.group(3).lower().rstrip(".")
+        if suffix in {"sq", "square"} and _AREA_UNIT_AFTER_SUFFIX_RE.match(source, match.end()):
+            continue
+        found.add(_canonical_address(match.group(1), match.group(2), match.group(3)))
+    return found
 
 
 def _address_claim_text(reply: str) -> str:
     """Drop question sentences: a question is not a factual claim about the data."""
     return "\n".join(part for part in re.split(r"(?<=[.!?])\s+|\n+", reply or "") if not part.rstrip().endswith("?"))
+
+
+_SOLD_HOME_REQUEST_RE = re.compile(r"\bsold[\s-]+(?:home|homes|property|properties)\b", re.I)
+_NATIONWIDE_SOLD_HOME_RE = re.compile(
+    r"\b(?:entire|whole|all\s+of\s+the|across\s+the|throughout\s+the)\s+country\b"
+    r"|\bnationwide\b|\ball\s+states\b",
+    re.I,
+)
+_SOLD_HOME_DENIAL_RE = re.compile(
+    r"\bnot\s+(?:a\s+)?sold(?:[\s-]+home)?\b|\bisn't\s+(?:a\s+)?sold\b"
+    r"|\bno\s+sold(?:[\s-]+home)?\b|\bnot\s+(?:in|present\s+in)\s+sold_homes\b",
+    re.I,
+)
+# A real coverage limitation, not the word "loaded" on its own: "the loaded data includes every sold home
+# nationwide" is still an unlimited claim.
+_SOLD_HOME_LIMIT_RE = re.compile(
+    r"\b(?:one|single)\s+county\b|\bcounty\s+only\b"
+    r"|\bonly\s+(?:[A-Za-z][A-Za-z.'-]*\s+){1,4}county\b"
+    r"|\b[A-Za-z][A-Za-z.'-]*(?:\s+[A-Za-z][A-Za-z.'-]*){0,3}\s+county\s+only\b"
+    r"|\blimited\s+to\b[^.\n]{0,80}\bcounty\b"
+    r"|\b(?:does\s+not|doesn't|do\s+not|don't)\s+cover\b[^.\n]{0,40}\bcountry\b"
+    r"|\b(?:cannot|can't)\s+cover\b[^.\n]{0,40}\bcountry\b"
+    r"|\bnot\s+(?:the\s+)?(?:entire|whole)\s+country\b|\bnot\s+nationwide\b",
+    re.I,
+)
+
+
+def _sold_home_scope_violation(
+    reply: str, evidences: list[dict[str, Any]], tool_text_combined: str, user_text: str
+) -> bool:
+    """True when a sold-home claim is not backed by sold_homes or is asked beyond its loaded scope."""
+    if not _SOLD_HOME_REQUEST_RE.search(user_text) or answer_status.is_not_answered(reply):
+        return False
+
+    tables = {str(t).lower() for ev in evidences for t in (ev.get("tables_queried") or ())}
+    asks_address = bool(_addresses_in_text(_address_claim_text(reply))) and not _SOLD_HOME_DENIAL_RE.search(reply)
+    sold_home_source = "sold_homes" in tables or bool(
+        re.search(r"\b(?:from|join)\s+sold_homes\b", tool_text_combined, re.I)
+    )
+    if asks_address and not sold_home_source:
+        # A houses row is not a sold-home record.  Require explicit houses/inventory evidence (or its SQL) so an
+        # empty metadata list is not mistaken for the wrong source.
+        if tables or re.search(r"\b(?:from|join)\s+houses\b", tool_text_combined, re.I):
+            return True
+
+    # The loaded sold records cover one county.  A nationwide request may still be answered when the reply states
+    # that scope; an unqualified nationwide list must not be presented as the whole country.
+    return bool(_NATIONWIDE_SOLD_HOME_RE.search(user_text) and not _SOLD_HOME_LIMIT_RE.search(reply))
 
 
 def _allowed_addresses(evidences: list[dict[str, Any]], tool_text_combined: str, user_text: str) -> set[str]:
@@ -361,6 +428,326 @@ def _ungrounded_address_claims(
     if any(bool(ev.get("truncated")) for ev in evidences):
         return []
     return sorted(claims - _allowed_addresses(evidences, tool_text_combined, user_text))
+
+
+# ── Named-place containment ───────────────────────────────────────────────────
+# The numeric gate cannot see a changed place name: "Pittsburgh" and "Denver" are both
+# plausible strings, and a swapped city next to a real price reads as grounded.  This
+# gate compares a place claim with evidence of the same role: a city claim against city
+# and place columns, an agency claim against agency columns, and so on.  It is
+# table-scope aware: a tract name or a metric string cannot authorize a city, and a
+# prefix match is only used for an agency name.  Claims are read from place-role
+# sentences ("the city is X", "the agency named X"), "City, ST" pairs and markdown
+# tables whose header is a place column; a question is never a claim.
+_PLACE_ROLE_BY_COLUMN = {
+    "city": "city",
+    "town": "city",
+    "hq_city": "city",
+    "nearest_big_city": "city",
+    "county": "county",
+    "county_name": "county",
+    "state": "state",
+    "state_name": "state",
+    "agency": "agency",
+    "place": "place",
+    "place_name": "place",
+    "region": "place",
+    "region_name": "place",
+    "metro": "place",
+    "metro_name": "place",
+    "msa_name": "place",
+    "uza_name": "place",
+}
+_PLACE_ROLE_WORD = (
+    r"(?:cities|city|towns|town|neighbo(?:u)?rhoods?|counties|county"
+    r"|metro(?:politan)?(?:\s+areas?)?s?|agencies|agency|places|place|regions|region|states|state)"
+)
+_PLACE_NAME = r"[A-Za-z][A-Za-z0-9.'’&-]*(?:\s+[A-Za-z][A-Za-z0-9.'’&-]*){0,3}"
+_PLACE_IS_RE = re.compile(
+    rf"\b({_PLACE_ROLE_WORD})\b[^.!?;\n]{{0,60}}?\b(?:is|was|are|were)\b(?:\s+the)?\s+({_PLACE_NAME})",
+    re.I,
+)
+_PLACE_NAMED_RE = re.compile(
+    rf"\b({_PLACE_ROLE_WORD})\b(?:\s+[A-Za-z][A-Za-z.'-]*){{0,2}}?\s+(?:of|named|called)\s+({_PLACE_NAME})",
+    re.I,
+)
+_PLACE_FILTER_RE = re.compile(
+    r"\b((?:city|town|county|state|place|region|agency|metro)\w*)\s*(?:=|:|LIKE)\s*\(?\s*'([^']+)'",
+    re.I,
+)
+_PLACE_FILTER_IN_RE = re.compile(
+    r"\b((?:city|town|county|state|place|region|agency|metro)\w*)\s+IN\s*\(([^)]*)\)",
+    re.I,
+)
+_US_STATE_CODES = (
+    "AL|AK|AZ|AR|CA|CO|CT|DE|FL|GA|HI|IA|ID|IL|IN|KS|KY|LA|MA|MD|ME|MI|MN|MO|MS|MT|"
+    "NC|ND|NE|NH|NJ|NM|NV|NY|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VA|VT|WA|WI|WV|WY|DC"
+)
+_US_STATE_NAMES = {
+    "AL": "alabama", "AK": "alaska", "AZ": "arizona", "AR": "arkansas", "CA": "california",
+    "CO": "colorado", "CT": "connecticut", "DE": "delaware", "FL": "florida", "GA": "georgia",
+    "HI": "hawaii", "ID": "idaho", "IL": "illinois", "IN": "indiana", "IA": "iowa",
+    "KS": "kansas", "KY": "kentucky", "LA": "louisiana", "ME": "maine", "MD": "maryland",
+    "MA": "massachusetts", "MI": "michigan", "MN": "minnesota", "MS": "mississippi", "MO": "missouri",
+    "MT": "montana", "NE": "nebraska", "NV": "nevada", "NH": "new hampshire", "NJ": "new jersey",
+    "NM": "new mexico", "NY": "new york", "NC": "north carolina", "ND": "north dakota", "OH": "ohio",
+    "OK": "oklahoma", "OR": "oregon", "PA": "pennsylvania", "RI": "rhode island", "SC": "south carolina",
+    "SD": "south dakota", "TN": "tennessee", "TX": "texas", "UT": "utah", "VT": "vermont",
+    "VA": "virginia", "WA": "washington", "WV": "west virginia", "WI": "wisconsin", "WY": "wyoming",
+    "DC": "district of columbia",
+}  # fmt: skip
+_STATE_NAME_TO_CODE = {name: code.lower() for code, name in _US_STATE_NAMES.items()}
+_STATE_NAME_PATTERN = "|".join(re.escape(name) for name in _US_STATE_NAMES.values())
+_PLACE_COMMA_STATE_RE = re.compile(
+    rf"\b({_PLACE_NAME}),\s*(?:{_US_STATE_CODES}|{_STATE_NAME_PATTERN})\b",
+    re.I,
+)
+# " city" and " town" are not stripped: Kansas City is not Kansas.  The administrative
+# suffixes below are safe to drop because the head still names the same government.
+_PLACE_SUFFIXES = (
+    " metropolitan area",
+    " metro area",
+    " township",
+    " village",
+    " borough",
+    " county",
+    " state",
+    " metro",
+)
+_PLACE_SKIP_FIRST = frozenset(
+    {
+        "a",
+        "an",
+        "the",
+        "in",
+        "at",
+        "of",
+        "not",
+        "no",
+        "none",
+        "unknown",
+        "unavailable",
+        "located",
+        "shown",
+        "listed",
+        "here",
+        "there",
+        "this",
+        "that",
+        "these",
+        "those",
+        "it",
+        "data",
+    }
+)
+_PLACE_STOP_WORDS = frozenset(
+    {
+        "n a",
+        "na",
+        "not available",
+        "not loaded",
+        "no data",
+        "no match",
+        "no matches",
+        *(
+            month.lower()
+            for month in (
+                "January",
+                "February",
+                "March",
+                "April",
+                "May",
+                "June",
+                "July",
+                "August",
+                "September",
+                "October",
+                "November",
+                "December",
+            )
+        ),
+    }
+)
+
+
+def _normalize_place(value: str) -> str:
+    """One spelling for a place: ``Allegheny County`` == ``allegheny`` == ``ALLEGHENY``."""
+    text = re.sub(r"[^a-z0-9.'& -]+", " ", str(value).lower())
+    text = re.sub(r"\s+", " ", text).strip(" .'")
+    text = text.split(",", 1)[0].strip()
+    for suffix in _PLACE_SUFFIXES:
+        if text.endswith(suffix):
+            text = text[: -len(suffix)].strip()
+            break
+    return text
+
+
+def _place_role(column: Any) -> str | None:
+    key = str(column).lower()
+    if key in _PLACE_ROLE_BY_COLUMN:
+        return _PLACE_ROLE_BY_COLUMN[key]
+    if key.endswith("_city"):
+        return "city"
+    if key.endswith("_county"):
+        return "county"
+    if key.endswith("_state"):
+        return "state"
+    return None
+
+
+def _claim_role(word: str) -> str:
+    word = word.lower()
+    if word.startswith(("cit", "town", "neighbo")):
+        return "city"
+    if word.startswith("count"):
+        return "county"
+    if word.startswith("state"):
+        return "state"
+    if word.startswith("agen"):
+        return "agency"
+    return "place"
+
+
+def _place_aliases(value: str, role: str) -> set[str]:
+    key = _normalize_place(value)
+    if not key:
+        return set()
+    aliases = {key}
+    if role == "state":
+        if key in _STATE_NAME_TO_CODE:
+            aliases.add(_STATE_NAME_TO_CODE[key])
+        elif len(key) == 2 and key.upper() in _US_STATE_NAMES:
+            aliases.add(_US_STATE_NAMES[key.upper()])
+    return aliases
+
+
+def _valid_place_key(name: str) -> str:
+    key = _normalize_place(name)
+    if len(key) < 2 or key.isdigit() or key in _PLACE_STOP_WORDS:
+        return ""
+    words = key.split()
+    if not words or words[0] in _PLACE_SKIP_FIRST:
+        return ""
+    return key
+
+
+def _place_filter_values(text: str) -> list[tuple[str, str]]:
+    values: list[tuple[str, str]] = []
+    for match in _PLACE_FILTER_IN_RE.finditer(text):
+        role = _place_role(match.group(1))
+        if role:
+            values.extend((role, value) for value in re.findall(r"'([^']*)'", match.group(2)))
+    for match in _PLACE_FILTER_RE.finditer(text):
+        role = _place_role(match.group(1))
+        if role:
+            values.append((role, match.group(2)))
+    return values
+
+
+def _allowed_places(evidences: list[dict[str, Any]], tool_text_combined: str = "") -> dict[str, set[str]]:
+    """Place values the reply may assert, grouped by the role of the column that holds them."""
+    allowed: dict[str, set[str]] = {}
+
+    def add(role: str, value: str) -> None:
+        allowed.setdefault(role, set()).update(_place_aliases(value, role))
+
+    for ev in evidences:
+        for row in ev.get("rows") or ():
+            if not isinstance(row, dict):
+                continue
+            for key, value in row.items():
+                role = _place_role(key)
+                if role and isinstance(value, str):
+                    add(role, value)
+        for text in list(ev.get("applied_filters") or ()) + list(ev.get("excluded_records") or ()):
+            for role, value in _place_filter_values(str(text)):
+                add(role, value)
+    for role, value in _place_filter_values(tool_text_combined or ""):
+        add(role, value)
+    return allowed
+
+
+def _table_cells(line: str) -> list[str] | None:
+    stripped = line.strip()
+    if len(stripped) < 3 or not stripped.startswith("|") or not stripped.endswith("|"):
+        return None
+    return [cell.strip() for cell in stripped[1:-1].split("|")]
+
+
+def _table_place_claims(reply: str) -> set[tuple[str, str]]:
+    """Place values in a markdown table under a place-column header are claims."""
+    claims: set[tuple[str, str]] = set()
+    header: list[str] | None = None
+    for line in reply.splitlines():
+        cells = _table_cells(line)
+        if cells is None:
+            header = None
+            continue
+        if header is None:
+            header = cells
+            continue
+        if all(re.fullmatch(r":?-{2,}:?", cell.replace(" ", "")) for cell in cells):
+            continue
+        for name, value in zip(header, cells):
+            role = _place_role(name)
+            if not role:
+                continue
+            key = _valid_place_key(value)
+            if key:
+                claims.add((role, key))
+    return claims
+
+
+def _place_claims(reply: str) -> set[tuple[str, str]]:
+    """Place claims in ``reply``, tagged with the role the sentence or header asserts."""
+    text = _address_claim_text(reply)
+    claims: set[tuple[str, str]] = set()
+    for pattern in (_PLACE_IS_RE, _PLACE_NAMED_RE):
+        for match in pattern.finditer(text):
+            role = _claim_role(match.group(1))
+            key = _valid_place_key(match.group(2))
+            if key:
+                claims.add((role, key))
+    for match in _PLACE_COMMA_STATE_RE.finditer(text):
+        # A "City, ST" pair asserts a city; the state is not a separate claim here.
+        key = _valid_place_key(match.group(1))
+        if key:
+            claims.add(("place", key))
+    claims |= _table_place_claims(text)
+    return claims
+
+
+def _allowed_for_claim(role: str, allowed: dict[str, set[str]]) -> set[str]:
+    if role == "city":
+        return allowed.get("city", set()) | allowed.get("place", set())
+    if role == "county":
+        return allowed.get("county", set()) | allowed.get("place", set())
+    if role == "place":
+        return allowed.get("place", set()) | allowed.get("city", set()) | allowed.get("county", set())
+    return allowed.get(role, set())
+
+
+def _place_is_allowed(role: str, claim: str, allowed: dict[str, set[str]]) -> bool:
+    pool = _allowed_for_claim(role, allowed)
+    if claim in pool:
+        return True
+    # "Port Authority" is a legitimate short form of the returned agency name.
+    return role == "agency" and any(value.startswith(claim + " ") for value in pool)
+
+
+def _ungrounded_place_claims(reply: str, evidences: list[dict[str, Any]], tool_text_combined: str = "") -> list[str]:
+    """Place claims in ``reply`` that the same-role evidence does not contain."""
+    claims = _place_claims(reply)
+    if not claims:
+        return []
+    # A truncated result cannot distinguish an unseen row from an invention.
+    if any(bool(ev.get("truncated")) for ev in evidences):
+        return []
+    allowed = _allowed_places(evidences, tool_text_combined)
+    if not allowed:
+        # No place-typed evidence is in scope, so the gate has nothing authoritative to compare against.
+        return []
+    return sorted(claim for role, claim in claims if not _place_is_allowed(role, claim, allowed))
 
 
 def _expand_numeric_variants(val: float, allowed: set[float]) -> None:
@@ -624,14 +1011,29 @@ def validate_response(
         hallucinated = True
         failure_type = "empty_data"
 
-    # ── Gate 3a: Street-address containment (specific, so it runs first) ───
+    # ── Gate 3a: Sold-home source and scope (before address containment) ───
     ungrounded_address = False
+    sold_home_scope = False
+    if not hallucinated and not mixed_reason and has_real_evidence:
+        if _sold_home_scope_violation(reply, evidences, tool_text_combined, user_text):
+            mixed_reason = "sold-home claim is outside the returned sold_homes scope"
+            sold_home_scope = True
+
+    # ── Gate 3b: Street-address containment (specific, so it runs first) ───
+    ungrounded_place = False
     if not hallucinated and not mixed_reason and has_real_evidence:
         if _ungrounded_address_claims(reply, evidences, tool_text_combined, user_text=user_text):
             mixed_reason = "property address not present in the tool result"
             ungrounded_address = True
 
-    # ── Gate 3b: Claim-by-claim table / exclusion / number grounding ───────
+    # ── Gate 3c: Named-place containment (city, county, state, agency) ─────
+    if not hallucinated and not mixed_reason and has_real_evidence:
+        if _ungrounded_place_claims(reply, evidences, tool_text_combined):
+            # The reason is generic on purpose: the fallback must not repeat the invented place.
+            mixed_reason = "place name not present in the tool result"
+            ungrounded_place = True
+
+    # ── Gate 3d: Claim-by-claim table / exclusion / number grounding ───────
     if not hallucinated and not mixed_reason and evidences and has_real_evidence:
         if _excluded_outlier_violation(reply, evidences):
             mixed_reason = "reply cited an excluded non-arm's-length outlier without noting exclusion"
@@ -665,9 +1067,11 @@ def validate_response(
     if mixed_reason:
         if not strict:
             return reply + f"\n\n---\n⚠️ **Validation warning:** {mixed_reason}."
-        if ungrounded_address and not any(ev.get("rows") for ev in evidences):
+        if sold_home_scope:
+            return answer_status.limitation(answer_status.SOLD_HOME_SCOPE)
+        if (ungrounded_address or ungrounded_place) and not any(ev.get("rows") for ev in evidences):
             # No rows to rebuild from: return the typed, digit-free non-answer. It
-            # never repeats the invented address and the agents carry its code.
+            # never repeats the invented address or place and the agents carry its code.
             return answer_status.limitation(answer_status.UNGROUNDED_ENTITY)
         if any(ev.get("rows") for ev in evidences):
             return _render_grounded_fallback(evidences, mixed_reason)

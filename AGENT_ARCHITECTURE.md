@@ -497,6 +497,11 @@ none requiring another model call to detect:
   discards the reply and renders the rows again; when there are no structured
   rows to render, the user gets the typed, digit-free
   `NOT_ANSWERED[ungrounded_entity]` message instead.
+- The reply names a city, county, state or agency that no place-typed column in
+  the returned rows, applied filters or SQL contains. The rule is table-scope
+  aware: only place columns are evidence, so a status or metric string cannot
+  authorize a swapped place name. `Allegheny County`, `Allegheny` and
+  `ALLEGHENY` compare as one place, and a state code matches its full name.
 
 A `NOT_ANSWERED[...]` status (§11.5) is never counted as data, and a reply that presents a table or many numbers after one
 is replaced by the tool's own stated reason - not the generic "tables not loaded" message. A validator-produced status is
@@ -571,7 +576,8 @@ and Pydantic:
      2. Table-reference and excluded-outlier consistency.
      3. Claim-by-claim numeric grounding with configurable tolerance, plus
         street-address containment against returned, filtered and user-supplied
-        addresses.
+        addresses, and named-place containment (city, county, state, agency)
+        against place-typed evidence columns.
      4. Multi-entity direction comparison + unconditional score-bounds check.
      5. Deterministic grounded-table fallback if grounding fails; a typed
         `NOT_ANSWERED[ungrounded_entity]` when no structured rows can recover.
@@ -1178,7 +1184,7 @@ When a request cannot be answered, the result is `NOT_ANSWERED[<code>]: <message
 | `place_ambiguous` | a name fits several places | no - only the user can choose |
 | `topic_unavailable` | a `gap` topic; nothing may be estimated | no |
 | `data_unavailable` | needed data is missing or too incomplete in the database | no |
-| `ungrounded_entity` | the reply named a property address the tool result did not contain | no |
+| `ungrounded_entity` | the reply named a place or property address the tool result did not contain | no |
 | `limit_exceeded` | larger than one call supports | no |
 
 Consumers: the orchestrator's `step_failed` retries only retryable codes (§3.1); `response_validator` never counts a

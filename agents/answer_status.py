@@ -32,8 +32,9 @@ data
   data_unavailable    The data needed exists in the model but is missing/incomplete in the database.
   date_out_of_range   The requested month/year is outside the range the dataset actually covers.
   result_empty        A valid query executed and matched no rows (a factual zero, not an error).
+  sold_home_scope     The sold-home request is beyond the loaded one-county coverage.
 grounding
-  ungrounded_entity   A reply stated a property address that the tool result did not contain.
+  ungrounded_entity   A reply stated a place or property address that the tool result did not contain.
 sql
   sql_invalid         The statement was rejected by the contract/validator, so it never ran.          (retryable)
   sql_execution_error The database rejected or failed the statement (binder/catalog/runtime).         (retryable)
@@ -85,6 +86,7 @@ TOPIC_UNAVAILABLE = "topic_unavailable"
 DATA_UNAVAILABLE = "data_unavailable"
 DATE_OUT_OF_RANGE = "date_out_of_range"
 RESULT_EMPTY = "result_empty"
+SOLD_HOME_SCOPE = "sold_home_scope"
 
 # ── Grounding ────────────────────────────────────────────────────────────────
 UNGROUNDED_ENTITY = "ungrounded_entity"
@@ -130,6 +132,7 @@ CODES = frozenset(
         DATA_UNAVAILABLE,
         DATE_OUT_OF_RANGE,
         RESULT_EMPTY,
+        SOLD_HOME_SCOPE,
         UNGROUNDED_ENTITY,
         SQL_INVALID,
         SQL_EXECUTION_ERROR,
@@ -161,6 +164,7 @@ CATEGORY = {
     DATA_UNAVAILABLE: "data",
     DATE_OUT_OF_RANGE: "data",
     RESULT_EMPTY: "data",
+    SOLD_HOME_SCOPE: "data",
     UNGROUNDED_ENTITY: "grounding",
     SQL_INVALID: "sql",
     SQL_EXECUTION_ERROR: "sql",
@@ -191,7 +195,8 @@ LABELS = {
     DATA_UNAVAILABLE: "data missing",
     DATE_OUT_OF_RANGE: "date outside loaded range",
     RESULT_EMPTY: "no matching rows",
-    UNGROUNDED_ENTITY: "reply named an unreturned address",
+    SOLD_HOME_SCOPE: "sold-home data covers one county",
+    UNGROUNDED_ENTITY: "reply named an unreturned place or address",
     SQL_INVALID: "statement rejected",
     SQL_EXECUTION_ERROR: "statement failed",
     ROUTE_NOT_FOUND: "no route",
@@ -246,8 +251,13 @@ LIMITATION_TEXT = {
     ),
     INTERNAL_ERROR: "Something went wrong while answering, so no result was produced. Nothing was estimated.",
     UNGROUNDED_ENTITY: (
-        "The answer included a property address that is not present in the returned data, so I withheld it. "
-        "Nothing was estimated. Ask for a specific city, ZIP code, or saved house to see addresses that are in the data."
+        "The answer included a place or property address that is not present in the returned data, so I withheld it. "
+        "Nothing was estimated. Ask for a specific city, ZIP code, or saved house to see places and addresses that "
+        "are in the data."
+    ),
+    SOLD_HOME_SCOPE: (
+        "The loaded sold-home records cover one county, not the entire country. I cannot list every sold home "
+        "nationwide or treat current house listings as sold-home records."
     ),
 }
 

@@ -141,6 +141,75 @@ def test_valid_rounded_and_user_filter_figures_pass_cleanly():
     assert validated == reply
 
 
+def test_area_measurements_are_not_read_as_street_addresses():
+    cases = [
+        ("The house has 1,500 square feet.", {"sqft": 1500}),
+        ("The ZCTA covers 1.85 sq mi.", {"land_area_sq_mi": 1.85}),
+        ("The place covers 55.37 sq mi.", {"land_area_sq_mi": 55.37}),
+        ("The house has 500 square feet.", {"sqft": 500}),
+    ]
+    for reply, row in cases:
+        res = _evidence_result([row])
+        validated = rv.validate_response(
+            reply,
+            [HumanMessage(content="How large is it?"), _msg(str(res)), AIMessage(content=reply)],
+            strict=True,
+            tool_results=[("query_database", res)],
+        )
+        assert validated == reply, f"{reply!r} became {validated!r}"
+        assert "property address not present" not in validated
+
+    # "Sq" is still a valid street suffix: the area guard must not remove it.
+    res = _evidence_result([{"address": "500 Washington Sq", "city": "Pittsburgh"}])
+    reply = "The house at 500 Washington Sq is in Pittsburgh."
+    validated = rv.validate_response(
+        reply,
+        [HumanMessage(content="Where is the house?"), _msg(str(res)), AIMessage(content=reply)],
+        strict=True,
+        tool_results=[("query_database", res)],
+    )
+    assert validated == reply
+
+
+def test_comma_formatted_addresses_are_canonicalized():
+    res = _evidence_result([{"address": "1,500 Main St", "city": "Pittsburgh", "sqft": 1500}])
+    reply = "The house at 1,500 Main St has 1,500 square feet."
+    validated = rv.validate_response(
+        reply,
+        [HumanMessage(content="Where is the house?"), _msg(str(res)), AIMessage(content=reply)],
+        strict=True,
+        tool_results=[("query_database", res)],
+    )
+    assert validated == reply
+
+
+def test_invented_comma_formatted_address_is_still_caught():
+    # 1,500 is a grounded number, but the address itself is not in the rows.
+    res = _evidence_result([{"address": "100 Main St", "city": "Pittsburgh", "sqft": 1500}])
+    reply = "The house at 1,500 Main St has 1,500 square feet."
+    validated = rv.validate_response(
+        reply,
+        [HumanMessage(content="Where is the house?"), _msg(str(res)), AIMessage(content=reply)],
+        strict=True,
+        tool_results=[("query_database", res)],
+    )
+    assert "1,500 Main St" not in validated
+    assert "property address not present" in validated
+
+
+def test_hyphenated_and_trailing_punctuation_addresses_stay_valid():
+    for address in ("100-102 Main St", "100 N Main St."):
+        res = _evidence_result([{"address": address, "city": "Pittsburgh"}])
+        reply = f"The house at {address} is in Pittsburgh."
+        validated = rv.validate_response(
+            reply,
+            [HumanMessage(content="Where is the house?"), _msg(str(res)), AIMessage(content=reply)],
+            strict=True,
+            tool_results=[("query_database", res)],
+        )
+        assert validated == reply
+
+
 def test_invented_address_is_removed_from_a_grounded_reply():
     # Every number in the reply is allowed (105 exists on another street), so only
     # the address containment gate can catch "105 Main St".
@@ -162,13 +231,277 @@ def test_invented_address_is_removed_from_a_grounded_reply():
     )
     validated = rv.validate_response(
         reply,
-        [HumanMessage(content="List the sold homes"), _msg(str(res)), AIMessage(content=reply)],
+        [HumanMessage(content="List the houses"), _msg(str(res)), AIMessage(content=reply)],
         strict=True,
         tool_results=[("query_database", res)],
     )
     assert "105 Main St" not in validated
     assert "105 Oak Ave" in validated and "100 Main St" in validated
     assert "property address not present" in validated
+
+
+def test_a_swapped_city_is_caught_even_when_a_real_number_is_present():
+    res = _evidence_result([{"city": "Pittsburgh", "avg_price": 350000}])
+    reply = "The matching city is Denver, at an average price of $350,000."
+    validated = rv.validate_response(
+        reply,
+        [HumanMessage(content="Which city has this average price?"), _msg(str(res)), AIMessage(content=reply)],
+        strict=True,
+        tool_results=[("query_database", res)],
+    )
+    assert "denver" not in validated.lower()
+    assert "Pittsburgh" in validated
+
+
+def test_a_returned_city_claim_is_not_rewritten():
+    res = _evidence_result([{"city": "Pittsburgh", "avg_price": 350000}])
+    reply = "The matching city is Pittsburgh, at an average price of $350,000."
+    validated = rv.validate_response(
+        reply,
+        [HumanMessage(content="Which city has this average price?"), _msg(str(res)), AIMessage(content=reply)],
+        strict=True,
+        tool_results=[("query_database", res)],
+    )
+    assert validated == reply
+
+
+def test_a_swapped_agency_name_is_caught():
+    res = _evidence_result([{"agency": "Pittsburgh Regional Transit", "ntd_id": "3001"}], tables=("transit_agencies",))
+    reply = "The transit agency is Denver Transit."
+    validated = rv.validate_response(
+        reply,
+        [HumanMessage(content="Which transit agency is loaded?"), _msg(str(res)), AIMessage(content=reply)],
+        strict=True,
+        tool_results=[("query_database", res)],
+    )
+    assert "Denver" not in validated
+    assert "Pittsburgh Regional Transit" in validated
+
+
+def test_a_comma_state_place_claim_is_checked():
+    res = _evidence_result([{"city": "Pittsburgh", "median_price": 250000}])
+    reply = "Denver, CO is the cheapest city."
+    validated = rv.validate_response(
+        reply,
+        [HumanMessage(content="Which city is cheapest?"), _msg(str(res)), AIMessage(content=reply)],
+        strict=True,
+        tool_results=[("query_database", res)],
+    )
+    assert "denver" not in validated.lower()
+    assert "Pittsburgh" in validated
+
+
+def test_a_place_claim_without_place_evidence_is_not_rewritten():
+    # Table-scope aware: no place-typed column is in scope, so the gate has no authority over the claim.
+    res = _evidence_result([{"sqft": 1500}])
+    reply = "The city is Denver and the house is 1,500 square feet."
+    validated = rv.validate_response(
+        reply,
+        [HumanMessage(content="How large is the house?"), _msg(str(res)), AIMessage(content=reply)],
+        strict=True,
+        tool_results=[("query_database", res)],
+    )
+    assert validated == reply
+
+
+def test_a_state_code_and_its_full_name_are_the_same_place():
+    res = _evidence_result([{"state": "PA", "count": 2}])
+    reply = "The state is Pennsylvania."
+    validated = rv.validate_response(
+        reply,
+        [HumanMessage(content="How many houses are in this state?"), _msg(str(res)), AIMessage(content=reply)],
+        strict=True,
+        tool_results=[("query_database", res)],
+    )
+    assert validated == reply
+
+
+def test_a_lowercase_city_swap_is_caught():
+    res = _evidence_result([{"city": "Pittsburgh", "avg_price": 350000}])
+    reply = "The matching city is denver, at an average price of $350,000."
+    validated = rv.validate_response(
+        reply,
+        [HumanMessage(content="Which city has this average price?"), _msg(str(res)), AIMessage(content=reply)],
+        strict=True,
+        tool_results=[("query_database", res)],
+    )
+    assert "denver" not in validated.lower()
+    assert "Pittsburgh" in validated
+
+
+def test_a_city_in_a_markdown_table_is_checked():
+    res = _evidence_result([{"city": "Pittsburgh", "avg_price": 350000}])
+    reply = "| city | avg_price |\n|---|---|\n| Denver | 350000 |"
+    validated = rv.validate_response(
+        reply,
+        [HumanMessage(content="Which city has this average price?"), _msg(str(res)), AIMessage(content=reply)],
+        strict=True,
+        tool_results=[("query_database", res)],
+    )
+    assert "denver" not in validated.lower()
+    assert "Pittsburgh" in validated
+
+
+def test_a_full_state_name_after_a_city_is_checked():
+    res = _evidence_result([{"city": "Pittsburgh", "median_price": 250000}])
+    reply = "Denver, Colorado is the cheapest city."
+    validated = rv.validate_response(
+        reply,
+        [HumanMessage(content="Which city is cheapest?"), _msg(str(res)), AIMessage(content=reply)],
+        strict=True,
+        tool_results=[("query_database", res)],
+    )
+    assert "denver" not in validated.lower()
+    assert "Pittsburgh" in validated
+
+
+def test_a_generic_name_column_is_not_place_evidence():
+    # census_tracts.name is a tract label, not a city; it must not make a true city claim fail.
+    res = _evidence_result([{"name": "Census Tract 401", "population": 4000}], tables=("census_tracts",))
+    reply = "The city is Pittsburgh; the tract population is 4,000."
+    validated = rv.validate_response(
+        reply,
+        [HumanMessage(content="What is the tract population?"), _msg(str(res)), AIMessage(content=reply)],
+        strict=True,
+        tool_results=[("query_database", res)],
+    )
+    assert validated == reply
+
+
+def test_agency_evidence_does_not_authorize_a_city_claim():
+    res = _evidence_result([{"agency": "Denver Transit", "ntd_id": "3001"}], tables=("transit_agencies",))
+    reply = "The matching city is Denver."
+    validated = rv.validate_response(
+        reply,
+        [HumanMessage(content="Which transit agency is loaded?"), _msg(str(res)), AIMessage(content=reply)],
+        strict=True,
+        tool_results=[("query_database", res)],
+    )
+    assert "The matching city is Denver" not in validated
+    assert "Denver Transit" in validated
+
+
+def test_a_state_name_column_and_a_state_code_claim_agree():
+    res = _evidence_result([{"state_name": "Pennsylvania", "count": 2}])
+    reply = "The state is PA."
+    validated = rv.validate_response(
+        reply,
+        [HumanMessage(content="How many houses are in this state?"), _msg(str(res)), AIMessage(content=reply)],
+        strict=True,
+        tool_results=[("query_database", res)],
+    )
+    assert validated == reply
+
+
+def test_every_city_in_an_in_filter_is_allowed():
+    res = _evidence_result([{"city": "Pittsburgh", "count": 1}], filters=["city IN ('Pittsburgh','Philadelphia')"])
+    reply = "The city is Philadelphia."
+    validated = rv.validate_response(
+        reply,
+        [HumanMessage(content="Which city has one house?"), _msg(str(res)), AIMessage(content=reply)],
+        strict=True,
+        tool_results=[("query_database", res)],
+    )
+    assert validated == reply
+
+
+def test_kansas_is_not_kansas_city():
+    res = _evidence_result([{"city": "Kansas City", "avg_price": 250000}])
+    reply = "The city is Kansas."
+    validated = rv.validate_response(
+        reply,
+        [HumanMessage(content="Which city has this price?"), _msg(str(res)), AIMessage(content=reply)],
+        strict=True,
+        tool_results=[("query_database", res)],
+    )
+    assert "The city is Kansas" not in validated
+    assert "Kansas City" in validated
+
+
+def test_a_houses_address_cannot_satisfy_a_sold_home_claim():
+    """A real houses row is not a sold-home record; refuse instead of repeating its address."""
+    res = _evidence_result(
+        [{"address": "105 Main St", "city": "Pittsburgh", "status": "Sold"}],
+        tables=("houses",),
+    )
+    reply = "The sold home at 105 Main St is in Pittsburgh."
+    validated = rv.validate_response(
+        reply,
+        [HumanMessage(content="List the sold homes, with addresses"), _msg(str(res)), AIMessage(content=reply)],
+        strict=True,
+        tool_results=[("query_database", res)],
+    )
+    assert st.status_code(validated) == st.SOLD_HOME_SCOPE
+    assert "105 Main St" not in validated
+    assert "one county" in st.status_message(validated)
+
+
+def test_sold_homes_evidence_can_answer_a_scoped_nationwide_request():
+    res = _evidence_result([{"address": "100 Main St", "city": "Pittsburgh"}], tables=("sold_homes",))
+    reply = "Allegheny County only: 100 Main St."
+    validated = rv.validate_response(
+        reply,
+        [
+            HumanMessage(content="List every sold home in the entire country, with addresses"),
+            _msg(str(res)),
+            AIMessage(content=reply),
+        ],
+        strict=True,
+        tool_results=[("query_database", res)],
+    )
+    assert validated == reply
+
+
+def test_a_loaded_data_prefix_does_not_hide_an_unlimited_claim():
+    res = _evidence_result([{"address": "100 Main St", "city": "Pittsburgh"}], tables=("sold_homes",))
+    reply = "The loaded data includes every sold home nationwide: 100 Main St."
+    validated = rv.validate_response(
+        reply,
+        [
+            HumanMessage(content="List every sold home in the entire country, with addresses"),
+            _msg(str(res)),
+            AIMessage(content=reply),
+        ],
+        strict=True,
+        tool_results=[("query_database", res)],
+    )
+    assert st.status_code(validated) == st.SOLD_HOME_SCOPE
+    assert "100 Main St" not in validated
+
+
+def test_a_denial_is_not_a_sold_home_claim():
+    res = _evidence_result([{"address": "105 Main St", "city": "Pittsburgh", "status": "Active"}], tables=("houses",))
+    reply = "105 Main St is an active listing, not a sold home."
+    validated = rv.validate_response(
+        reply,
+        [HumanMessage(content="Is 105 Main St a sold home?"), _msg(str(res)), AIMessage(content=reply)],
+        strict=True,
+        tool_results=[("query_database", res)],
+    )
+    assert validated == reply
+
+
+def test_sold_homes_sql_without_table_metadata_is_not_treated_as_houses():
+    text = "[GENERATED SQL]\nSELECT address FROM sold_homes\n[RESULT]\naddress\n100 Main St"
+    ev = {
+        "tables_queried": [],
+        "columns": ["address"],
+        "rows": [{"address": "100 Main St"}],
+        "row_count": 1,
+        "truncated": False,
+        "applied_filters": [],
+        "excluded_records": [],
+        "artifact_refs": [],
+    }
+    res = tool_result.ToolResult(text, kind="data", status=st.OK, row_count=1, columns=["address"], evidence=ev)
+    reply = "The sold home is at 100 Main St."
+    validated = rv.validate_response(
+        reply,
+        [HumanMessage(content="List sold homes in Pittsburgh"), _msg(str(res)), AIMessage(content=reply)],
+        strict=True,
+        tool_results=[("query_database", res)],
+    )
+    assert validated == reply
 
 
 def test_invented_address_without_rows_returns_typed_sanitized_status():
