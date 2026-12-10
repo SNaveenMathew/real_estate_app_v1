@@ -8,7 +8,7 @@ are the facts — add a route, a setting or an approved function and re-run the 
 
 ## HTTP endpoints
 
-65 routes, from `main.app`.
+68 routes, from `main.app`.
 
 | Method | Path | Summary (first docstring line) | Handler |
 |---|---|---|---|
@@ -71,11 +71,14 @@ are the facts — add a route, a setting or an approved function and re-run the 
 | POST | `/api/preferences/reset` |  | sync |
 | DELETE | `/api/preferences` |  | sync |
 | GET | `/api/preferences` |  | sync |
-| GET | `/api/stats` |  | sync |
+| GET | `/api/stats` | Application counts for the map badge; the owner bearer token is required. | sync |
 | POST | `/api/transit/route` | Find a public transit route between place names or addresses. | async |
 | GET | `/api/ui-config` | Give the local browser the owner token; remote clients get no token. | sync |
 | GET | `/cache` | Historical URL for the same page; the issue called it the cache/connectedness page. | sync |
 | GET | `/data` | The Data page: schema map, dataset upload, and review of proposed catalog changes. | sync |
+| GET | `/healthz` | Shared liveness endpoint for container and process health checks. | sync |
+| GET | `/metrics/` | Expose Prometheus metrics; the owner bearer token is required. | sync |
+| GET | `/metrics` | Expose Prometheus metrics; the owner bearer token is required. | sync |
 | GET | `/ontology` |  | sync |
 
 ## Approved functions the agents may call
