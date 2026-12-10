@@ -17,6 +17,7 @@ from fastapi.testclient import TestClient
 
 from config import settings
 from db import user_memory as memory
+from services import preference_store as preference_store
 from services import preferences
 
 
@@ -767,6 +768,97 @@ def test_app_has_no_wildcard_cors(fresh_db):
         response = client.get("/api/preferences", headers={"Origin": "https://example.test"})
         assert response.status_code == 401
         assert "access-control-allow-origin" not in response.headers
+
+
+def test_store_round_trip_preserves_signals_and_preferences(fresh_db):
+    """The storage boundary is idempotent and keeps signals, decisions and facts distinct."""
+    conn = preference_store.conn()
+    preference_store.ensure_tables(conn)
+    payload = {
+        "agent": "general",
+        "filter_keys": ["filter:max_price"],
+        "filter_values": {"filter:max_price": [400000]},
+    }
+    assert (
+        preference_store.insert_signal(
+            conn,
+            user_id=preference_store.DEFAULT_USER,
+            idempotency_key="store:roundtrip",
+            kind="turn",
+            payload=payload,
+            session_id="store-session",
+            agent_key="general",
+        )
+        is True
+    )
+    # A replayed key writes nothing; this is the same guarantee the service relies on.
+    assert (
+        preference_store.insert_signal(
+            conn,
+            user_id=preference_store.DEFAULT_USER,
+            idempotency_key="store:roundtrip",
+            kind="turn",
+            payload=payload,
+            session_id="store-session",
+            agent_key="general",
+        )
+        is False
+    )
+    rows = preference_store.load_signals(conn)
+    assert len(rows) == 1
+    assert rows[0]["payload"]["filter_keys"] == ["filter:max_price"]
+    assert rows[0]["session_id"] == "store-session"
+
+    pref = {
+        "preference_key": "filter:max_price",
+        "kind": "filter",
+        "label": "Price ceiling around $400,000",
+        "value": {"metric": "max_price", "median": 400000},
+        "status": "suggested",
+        "source": "observed",
+        "confidence": 0.8,
+        "occurrences": 3,
+        "sessions": 2,
+        "days": 2,
+        "evidence": [],
+    }
+    preference_store.upsert_preference(conn, pref)
+    assert preference_store.get_preference(conn, "filter:max_price")["status"] == "suggested"
+    assert [p["preference_key"] for p in preference_store.load_preferences(conn)] == ["filter:max_price"]
+    preference_store.delete_preference(conn, "filter:max_price")
+    assert preference_store.get_preference(conn, "filter:max_price") is None
+
+    preference_store.set_fact(conn, "home_city", "Pittsburgh")
+    assert preference_store.load_facts(conn)["home_city"]["value"] == "Pittsburgh"
+    preference_store.delete_fact(conn, "home_city")
+    assert "home_city" not in preference_store.load_facts(conn)
+
+
+def test_public_service_keeps_its_caller_surface():
+    """api/*, main.py, agents/* and tests import these names from services.preferences."""
+    for name in (
+        "profile",
+        "rebuild",
+        "record_turn",
+        "record_event",
+        "record_favorite",
+        "record_house_view",
+        "record_commute",
+        "clear_work_fact",
+        "record_route",
+        "record_layer_use",
+        "purge",
+        "confirm",
+        "dismiss",
+        "reset",
+        "set_fact",
+        "delete_fact",
+        "delete_all",
+        "prompt_context",
+        "apply_confirmed_defaults",
+    ):
+        assert callable(getattr(preferences, name)), name
+    assert preferences.DEFAULT_USER == memory.OWNER_USER_ID
 
 
 def test_profile_payload_is_json_serializable(fresh_db):
