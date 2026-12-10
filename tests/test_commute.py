@@ -134,6 +134,8 @@ def test_refresh_job_end_to_end_with_staleness(routing, fresh_db):
     snap = asyncio.run(commute.refresh_now("missing"))
     assert (snap["state"], snap["total"], snap["done"], snap["failed"]) == ("done", 5, 5, 0)
     assert conn.execute("SELECT COUNT(*) FROM house_commute WHERE status = 'ok'").fetchone()[0] == 5
+    # The catalogued freshness column is filled, not left NULL by a schema-only fix.
+    assert conn.execute("SELECT COUNT(*) FROM house_commute WHERE computed_at IS NOT NULL").fetchone()[0] == 5
     assert len([c for c in routing.calls if c[0] == "table"]) == 3  # one table request per mode, not per house
     assert len(commute.summary()["rows"]) == 5
     again = asyncio.run(commute.refresh_now("missing"))

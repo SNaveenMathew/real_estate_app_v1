@@ -271,6 +271,7 @@ HOUSE_COMMUTE = """
             straight_line_miles  DOUBLE,
             status                VARCHAR,
             source                VARCHAR,
+            computed_at          TIMESTAMP,   -- when this row was last computed; catalogued in db/catalog_seed.py
             PRIMARY KEY (house_id, work_key)
         )
     """
@@ -573,6 +574,8 @@ def create_core_tables(conn: duckdb.DuckDBPyConnection) -> None:
     conn.execute(HOUSE_SNAPSHOTS)
     # Upgrading a database created before is_favorite existed: CREATE TABLE IF NOT EXISTS is a no-op there.
     _add_column_if_absent(conn, "houses", "is_favorite", "BOOLEAN DEFAULT FALSE")
+    # Older house_commute tables lack the catalogued freshness column; a clean build now creates it above.
+    _add_column_if_absent(conn, "house_commute", "computed_at", "TIMESTAMP")
 
 
 def create_geo_tables(conn: duckdb.DuckDBPyConnection) -> None:

@@ -486,6 +486,7 @@ _COLS = [
     "straight_line_miles",
     "status",
     "source",
+    "computed_at",
 ]
 
 
@@ -550,6 +551,7 @@ def compute_chunk(
             else "failed"
         )
         row["source"] = "+".join(sorted(got[hid], key=MODE_ORDER.index)) or None
+        row["computed_at"] = dt.datetime.now()
     return list(rows.values()), warnings
 
 
