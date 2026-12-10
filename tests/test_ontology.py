@@ -97,6 +97,113 @@ def test_every_measure_points_at_a_real_column(reference_data):
     assert not [i for i in doc["issues"] if i["code"] == "unresolved_measure"]
 
 
+def test_a_clean_build_has_no_catalog_or_ontology_drift(fresh_db):
+    """The seeded database is the clean-install shape, so every catalogue fact must resolve.
+
+    This is the parity gate in both directions: a column note whose column the DDL never creates, a
+    catalogued table the schema does not create, a live column no note describes, or any other
+    structural warning fails here before a release can ship it.
+    """
+    doc = ontology.build_ontology()
+    assert doc["issues"] == []
+
+    live = {table: {column for column, _type in schema._live_columns(table)} for table in schema._tables()}
+    missing = sorted(table for table, columns in live.items() if not columns)
+    assert missing == [], f"catalogued tables the clean schema does not create: {missing}"
+
+    stale = {
+        f"{table}.{note.column}"
+        for table, meta in schema._tables().items()
+        for note in meta.column_notes
+        if note.column not in live[table]
+    }
+    assert stale == set(), f"catalog notes name columns the clean schema does not create: {sorted(stale)}"
+
+    uncatalogued = {
+        f"{table}.{column}"
+        for table, columns in live.items()
+        for column in columns
+        if column not in {note.column for note in schema._tables()[table].column_notes}
+    }
+    assert uncatalogued == set(), f"live columns the catalog does not describe: {sorted(uncatalogued)}"
+
+    # The document is derived from the same columns, so a clean build cannot lose a property or an edge.
+    assert doc["stats"]["columns"] == sum(len(columns) for columns in live.values())
+
+
+def test_the_graph_builder_families_partition_the_document(reference_data):
+    """Each family adds its own node kind and predicate set; the union is the document."""
+    doc = ontology.build_ontology()
+    assert doc["issues"] == []
+    builder = ontology._GraphBuilder(store.get_conn(), False)
+
+    node_families = (
+        (builder.add_domain_nodes, {"domain"}),
+        (builder.add_transform_nodes, {"transform"}),
+        (builder.add_dataset_nodes, {"dataset"}),
+        (builder.add_table_nodes, {"table", "source"}),
+        (builder.add_column_nodes, {"column"}),
+        (builder.add_concept_nodes, {"concept"}),
+        (builder.add_entity_type_nodes, {"entity_type"}),
+    )
+    node_ids: list[str] = []
+    for family, kinds in node_families:
+        class_start, property_start = len(builder.classes), len(builder.properties)
+        family()
+        added = builder.classes[class_start:] + builder.properties[property_start:]
+        assert added, family.__name__
+        assert {node["kind"] for node in added} <= kinds, family.__name__
+        node_ids.extend(node["id"] for node in added)
+
+    assert len(node_ids) == len(set(node_ids))
+    assert set(node_ids) == {node["id"] for node in doc["classes"] + doc["properties"]}
+
+    # Table nodes create has_source edges while they add nodes; every later edge has its own family.
+    edge_signatures = {
+        (source, target, predicate, str(attrs.get("key") or "")) for source, target, predicate, attrs in builder.pending
+    }
+    edge_families = (
+        (builder.add_table_edges, {"in_domain", "in_dataset"}),
+        (builder.add_column_edges, {"in_table", "derived_from"}),
+        (
+            builder.add_concept_edges,
+            {
+                "uses_table",
+                "measures",
+                "about",
+                "requires_entity",
+                "in_domain",
+                "in_dataset",
+                "subclass_of",
+                "overrides",
+            },
+        ),
+        (builder.add_entity_edges, {"identified_by"}),
+        (builder.add_join_edges, {"joins", "transformed_by"}),
+        (builder.add_dataset_edges, {"in_domain"}),
+    )
+    for family, predicates in edge_families:
+        start = len(builder.pending)
+        family()
+        added = builder.pending[start:]
+        # A dataset-domain edge exists only when a dataset declares a domain; the seed has none.
+        if family.__name__ == "add_dataset_edges" and not added:
+            continue
+        assert added, family.__name__
+        assert {predicate for _source, _target, predicate, _attrs in added} <= predicates, family.__name__
+        edge_signatures |= {
+            (source, target, predicate, str(attrs.get("key") or "")) for source, target, predicate, attrs in added
+        }
+
+    edges = builder.resolve_edges()
+    document_signatures = {
+        (edge["source"], edge["target"], edge["predicate"], str(edge.get("key") or "")) for edge in doc["edges"]
+    }
+    assert edge_signatures == document_signatures
+    assert len(edges) == len(document_signatures)
+    assert all(edge["source"] in builder.ids and edge["target"] in builder.ids for edge in edges)
+
+
 # ---------------------------------------------------------------------------
 # Granularity
 # ---------------------------------------------------------------------------
