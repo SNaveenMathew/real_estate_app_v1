@@ -137,6 +137,17 @@ def test_an_unavailable_model_yields_no_proposal_and_is_not_cached(proposer):
     assert sf.propose_concepts("How big is Pittsburgh?") == ["census_land_area"]  # the failure was not remembered
 
 
+def test_a_malformed_structured_reply_yields_no_proposal_and_is_not_cached(proposer):
+    error = ValueError(
+        "1 validation error for ConceptProposal\n  Invalid JSON: EOF while parsing a value at line 1 column 0"
+    )
+    proposer.replies = [error]
+    body = result_of(ask("How big is Pittsburgh?"))
+    assert body.startswith("NOT_ANSWERED[unplannable]") and proposer.calls == 1
+    proposer.replies = ['{"concepts": ["census_land_area"]}']
+    assert sf.propose_concepts("How big is Pittsburgh?") == ["census_land_area"]
+
+
 def test_it_can_be_switched_off(proposer, monkeypatch):
     monkeypatch.setattr(settings, "semantic_fallback_enabled", False)
     assert sf.propose_concepts("How big is Pittsburgh?") == [] and proposer.calls == 0

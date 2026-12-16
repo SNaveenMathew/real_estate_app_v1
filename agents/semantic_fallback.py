@@ -21,6 +21,7 @@ working matches would put a model call on flows that already work.
 from __future__ import annotations
 
 import json
+import logging
 import re
 import threading
 from collections import OrderedDict
@@ -34,6 +35,8 @@ from agents import llm_resilience
 from config import LLM_STOP_SEQUENCES, settings
 from observability import set_span_input, set_span_output, trace_span
 from services.guardrails import OutlinesStructuredClient
+
+logger = logging.getLogger(__name__)
 
 MAX_KEYS = 3
 _SYSTEM = (
@@ -153,9 +156,22 @@ def propose_concepts(request: str) -> list[str]:
                 role="semantic_fallback",
                 breaker_name="semantic",
             )  # its own breaker: it must never disable the chat models
+        except llm_resilience.TurnCancelled:
+            raise
         except llm_resilience.ModelUnavailable as exc:
             set_span_output(span, {"cache_hit": False, "error": str(exc), "concepts": []}, mime_type="application/json")
             return []  # transient: not cached, and the request is then simply unplannable
+        except Exception as exc:  # optional: a malformed proposal leaves the request unplannable, never fatal
+            # A schema/parse failure (for example an empty completion rejected by ConceptProposal) must not escape:
+            # this proposer is optional, and an escaped error used to turn an unplannable request into a code-agent
+            # exception loop and skip the clarification question. Never cache the failure.
+            logger.warning("semantic fallback failed (%s): %s", type(exc).__name__, str(exc)[:300])
+            set_span_output(
+                span,
+                {"cache_hit": False, "error": f"{type(exc).__name__}: {exc}", "concepts": []},
+                mime_type="application/json",
+            )
+            return []
         content = getattr(reply, "content", reply)
         raw_text = content if isinstance(content, str) else str(content)
         valid_json, _parsed = _extract_valid_json(raw_text)

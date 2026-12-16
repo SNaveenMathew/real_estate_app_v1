@@ -214,6 +214,70 @@ def test_remaining_capability_constants_and_routes(fixture_conn):
         assert expected_table in plan.required_tables, (example_id, plan.required_tables)
 
 
+def test_the_four_pass3_planner_gaps_compile_to_the_expected_values(fixture_conn):
+    """History, market heat, crime summary, and the unplannable follow-up path."""
+    from agents import answer_policy
+    from agents.query_planner import build_query_plan
+    from agents.tools import _compile_sql_from_plan, _validate_sql_against_plan
+
+    conn = fixture_conn
+
+    history_q = "Show the price history for houses in Pittsburgh."
+    history = build_query_plan(history_q)
+    assert history.operation == "lookup" and history.select_expression == (
+        "house_snapshots.snapshot_date, house_snapshots.price"
+    )
+    assert history.entity_filters == ["houses.city = 'Pittsburgh'"]
+    assert history.filters == ["house_snapshots.snapshot_date IS NOT NULL"]
+    sql = _compile_sql_from_plan(history, request=history_q)
+    _validate_sql_against_plan(sql, history)
+    rows = sorted((str(d), float(p)) for d, p in conn.execute(sql).fetchall())
+    assert rows == [("2024-01-15", 360000.0), ("2024-03-01", 350000.0)]
+    _validate_sql_against_plan(
+        "SELECT house_snapshots.snapshot_date, house_snapshots.price FROM house_snapshots "
+        "JOIN houses ON house_snapshots.house_id = houses.house_id "
+        "WHERE houses.city = 'Pittsburgh' AND house_snapshots.snapshot_date IS NOT NULL",
+        history,
+    )
+
+    heat_q = "What is the current market heat index in the Pittsburgh metro?"
+    heat = build_query_plan(heat_q)
+    assert heat.operation == "lookup" and heat.select_expression == "market_heat_index.heat_index"
+    assert answer_policy.apply_time_scope(heat, heat_q) is None
+    assert any("market_heat_index.date = DATE '2024-06-01'" in f for f in heat.filters)
+    sql = _compile_sql_from_plan(heat, request=heat_q)
+    _validate_sql_against_plan(sql, heat)
+    assert scalar(conn, sql) == pytest.approx(fixtures.PITTSBURGH_MARKET_HEAT_INDEX, abs=0.01)
+    _validate_sql_against_plan(
+        "SELECT market_heat_index.heat_index FROM market_heat_index "
+        "JOIN census_msa ON market_heat_index.msa_code = census_msa.msa_code "
+        "WHERE census_msa.name = 'Pittsburgh, PA Metro Area' "
+        "AND market_heat_index.region_type = 'metro' "
+        "AND market_heat_index.date = DATE '2024-06-01'",
+        heat,
+    )
+
+    crime_q = "What is the total annual crime count in Pittsburgh from the city crime summary?"
+    crime = build_query_plan(crime_q)
+    assert crime.entity_filters == ["crime_city_year.city = 'pittsburgh'"]
+    sql = _compile_sql_from_plan(crime, request=crime_q)
+    _validate_sql_against_plan(sql, crime)
+    assert scalar(conn, sql) == fixtures.PITTSBURGH_CRIME_COUNT
+    _validate_sql_against_plan(
+        "SELECT SUM(crime_city_year.incidents) FROM crime_city_year WHERE crime_city_year.city = 'pittsburgh'",
+        crime,
+    )
+
+    followup = "And how many do I have in Denver?"
+    assert build_query_plan(followup).required_tables == []
+    assert answer_policy.unplannable_result(followup).startswith("NOT_ANSWERED[unplannable]")
+    restated = "How many houses do I have in Denver?"
+    second = build_query_plan(restated)
+    sql = _compile_sql_from_plan(second, request=restated)
+    _validate_sql_against_plan(sql, second)
+    assert scalar(conn, sql) == fixtures.HOUSE_COUNT_BY_CITY["Denver"]
+
+
 def test_sold_comp_exclusion_count_and_provenance(fixture_conn):
     import db.duckdb_store as store
     import db.schema_catalog as schema

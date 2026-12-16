@@ -1323,10 +1323,12 @@ SEMANTIC_GLOSSARY.update(
         ),
         "history": _concept(
             "history",
-            ["house_snapshots"],
+            ["house_snapshots", "houses"],
             ["price history", "listing history", "historical price", "price changes", "price cuts"],
             "Historical listing/sale observations.",
             columns=("house_snapshots.snapshot_date", "house_snapshots.price"),
+            operations=(LOOKUP("house_snapshots.snapshot_date, house_snapshots.price"),),
+            filters=("house_snapshots.snapshot_date IS NOT NULL",),
             grain="snapshot",
         ),
         # ZHVI is one table at several geography levels. Three concepts pin one level each instead of one
@@ -1402,6 +1404,7 @@ SEMANTIC_GLOSSARY.update(
             "for that, so a metro join never silently mixes grains.",
             columns=("market_heat_index.heat_index",),
             operations=(
+                LOOKUP("market_heat_index.heat_index"),
                 AVG("market_heat_index.heat_index"),
                 MEDIAN("market_heat_index.heat_index"),
                 MIN("market_heat_index.heat_index"),
@@ -1414,6 +1417,7 @@ SEMANTIC_GLOSSARY.update(
             entity_types=("MSA",),
             join=("houses.msa_code=market_heat_index.msa_code", "census_msa.msa_code=market_heat_index.msa_code"),
             level=True,
+            default_operation="lookup",
         ),
         "market_heat_index_country": _concept(
             "market_heat_index_country",
@@ -3458,6 +3462,15 @@ ENTITY_DOMAINS = (
         "Crime-incident city labels",
         match_mode="exact_or_prefix",
         preferred_for=("crime_incidents",),
+    ),
+    EntityDomain(
+        "crime_city_year_city",
+        "crime_city_year",
+        "city",
+        "city",
+        "City labels in the city/year crime summary view",
+        match_mode="exact_or_prefix",
+        preferred_for=("crime_city_summary",),
     ),
     EntityDomain(
         "bike_route_city",

@@ -86,6 +86,40 @@ def test_the_orchestrator_asks_instead_of_answering_and_says_so(fx, monkeypatch)
     assert history[-1]["content"] == reply  # the question is this turn's answer, so the next turn has it
 
 
+def test_a_broken_optional_proposer_does_not_stop_the_clarifying_question(fx, monkeypatch):
+    """A ConceptProposal parse error must not escape and turn the follow-up into a code-agent exception loop."""
+    import agents.general_agent as ga
+    import agents.tools as tools
+    from agents import llm_resilience as lr
+    from agents import semantic_fallback as sf
+
+    class Broken:
+        model = "broken-proposer"
+
+        def invoke(self, messages, **kw):
+            raise ValueError(
+                "1 validation error for ConceptProposal\n  Invalid JSON: EOF while parsing a value at line 1 column 0"
+            )
+
+    class Code:
+        def invoke(self, messages, **kw):
+            return types.SimpleNamespace(
+                content="final_result = query_database(request='And how many do I have in Denver?')"
+            )
+
+    lr.reset()
+    sf.reset_cache()
+    monkeypatch.setattr(settings, "semantic_fallback_enabled", True)
+    monkeypatch.setattr(settings, "clarification_enabled", True)
+    monkeypatch.setattr(sf, "_client", Broken())
+    monkeypatch.setattr(ga, "_get_code_agent", lambda: Code())
+    monkeypatch.setattr(tools.vs, "search_data_model", lambda *a, **k: [])
+    reply, _, _, metadata = ga.run_general_chat("And how many do I have in Denver?", include_metadata=True)
+    assert reply.endswith("?") and "Denver" in reply
+    assert metadata["answer_status"] == status.UNPLANNABLE
+    assert metadata["clarification"]["places"] == ["Denver"]
+
+
 def test_it_can_be_switched_off(fx, monkeypatch):
     import agents.general_agent as ga
     import agents.tools as tools

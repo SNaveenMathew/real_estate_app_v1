@@ -41,7 +41,10 @@ class Settings(BaseSettings):
     # agents/tools.py, which cuts down how much of that budget goes to
     # non-SQL text in the first place.
     agent_max_tokens: int = 2048  # ReAct agent turn: reasoning + tool call + final answer
-    code_agent_max_tokens: int = 1500  # SQL Code Agent: raised from 700 — see "Round 2" above
+    # Raised from 1500 on 14 Dec 2026: 19 of 301 SQL calls in the pass^3 runs hit exactly 1500 and returned EMPTY
+    # content (the highest successful call used 1476). The cap still bounds a runaway call; 3000 leaves room for the
+    # model to finish without approaching the 120 s request timeout.
+    code_agent_max_tokens: int = 3000  # SQL Code Agent: raised from 700, then 1500 — see "Round 2" above
     llm_request_timeout: float = 120.0  # seconds, per HTTP request to llama-server
     phoenix_batch_export: bool = (
         True  # False = export each span synchronously: blocks every request while the collector is down
