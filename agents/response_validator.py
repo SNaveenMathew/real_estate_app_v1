@@ -922,7 +922,7 @@ def _check_direction_consistency(reply: str, evidences: list[dict[str, Any]]) ->
 
 def _render_grounded_fallback(evidences: list[dict[str, Any]], reason: str) -> str:
     """Render a deterministic grounded answer from structured ToolEvidence rows."""
-    lines: list[str] = [f"Based on the verified tool results ({reason}):", ""]
+    lines: list[str] = [f"{answer_status.GROUNDED_FALLBACK_PREFIX}{reason}):", ""]
     for ev in evidences:
         rows = ev.get("rows") or []
         cols = ev.get("columns") or (list(rows[0].keys()) if rows else [])
@@ -963,10 +963,15 @@ def validate_response(
     strict: bool = True,
     tool_results=None,
     artifacts=None,
+    status_out: dict | None = None,
 ) -> str:
     """
     Validate the agent's reply claim-by-claim against structured ``ToolResult.evidence``
     and tool outputs across five sequential deterministic gates (zero fast-pass bypass).
+
+    ``status_out``, when given, receives ``answer_status=grounded_fallback`` if the validator replaces the draft with
+    a deterministic answer rebuilt from the returned rows.  That reply carries no ``NOT_ANSWERED`` marker, so this
+    is how the agents report the typed status in their turn metadata.
     """
     # Gate 0: pass degradation / resilience sentinel replies straight through — they are
     # already the correct output from the outage-handling path and must not be rewritten.
@@ -1066,7 +1071,7 @@ def validate_response(
     # ── Gate 5: Artifacts / Strict Repair / Failure Replacement ────────────
     if mixed_reason:
         if not strict:
-            return reply + f"\n\n---\n⚠️ **Validation warning:** {mixed_reason}."
+            return reply + f"\n\n---\n{answer_status.VALIDATION_WARNING_PREFIX} {mixed_reason}."
         if sold_home_scope:
             return answer_status.limitation(answer_status.SOLD_HOME_SCOPE)
         if (ungrounded_address or ungrounded_place) and not any(ev.get("rows") for ev in evidences):
@@ -1074,16 +1079,18 @@ def validate_response(
             # never repeats the invented address or place and the agents carry its code.
             return answer_status.limitation(answer_status.UNGROUNDED_ENTITY)
         if any(ev.get("rows") for ev in evidences):
+            if status_out is not None:
+                status_out["answer_status"] = answer_status.GROUNDED_FALLBACK
             return _render_grounded_fallback(evidences, mixed_reason)
         return HALLUCINATION_MISSING_DATA.format(tool_summary=f"- {mixed_reason}")
 
     if not hallucinated:
         if not score_res.passed:
-            return reply + f"\n\n*(Guardrail note: {'; '.join(score_res.reasons)})*"
+            return reply + f"\n\n{answer_status.GUARDRAIL_NOTE_PREFIX} {'; '.join(score_res.reasons)})*"
         return reply
 
     if not strict:
-        return reply + "\n\n---\n⚠️ **Validation warning:** reply may not reflect loaded data."
+        return reply + f"\n\n---\n{answer_status.VALIDATION_WARNING_PREFIX} reply may not reflect loaded data."
 
     if no_tools_called:
         return HALLUCINATION_NO_TOOLS

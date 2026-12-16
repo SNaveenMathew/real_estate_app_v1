@@ -862,6 +862,7 @@ def run_general_chat(
         # the status code above, so a turn that produced real evidence is never interrogated.
         ask = clarification.question_for(message, final_result) if settings.clarification_enabled else None
         validation_status: str | None = None
+        validation_status_out: dict = {}
         if ask:
             if tracker:
                 tracker.start_step("clarification", "Clarifying Question")
@@ -892,8 +893,15 @@ def run_general_chat(
                 AIMessage(content=raw_reply),
             ]
             artifacts = collect_artifacts()
-            reply = validate_response(raw_reply, all_messages, strict=True, tool_results=all_calls, artifacts=artifacts)
-            validation_status = answer_status.status_code(reply)
+            reply = validate_response(
+                raw_reply,
+                all_messages,
+                strict=True,
+                tool_results=all_calls,
+                artifacts=artifacts,
+                status_out=validation_status_out,
+            )
+            validation_status = answer_status.from_validation(reply, validation_status_out)
 
         if tracker:
             tracker.set_result_running()

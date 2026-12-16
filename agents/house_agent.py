@@ -1161,8 +1161,16 @@ def run_house_chat(
             AIMessage(content=raw_reply),
         ]
         artifacts = collect_artifacts()
-        reply = validate_response(raw_reply, all_lc_messages, strict=True, tool_results=all_calls, artifacts=artifacts)
-        validation_status = answer_status.status_code(reply)
+        validation_status_out: dict = {}
+        reply = validate_response(
+            raw_reply,
+            all_lc_messages,
+            strict=True,
+            tool_results=all_calls,
+            artifacts=artifacts,
+            status_out=validation_status_out,
+        )
+        validation_status = answer_status.from_validation(reply, validation_status_out)
 
         # 5. Output grounding guardrails
         try:
@@ -1175,7 +1183,7 @@ def run_house_chat(
             )
             score_res = OutputGroundingGuardrail.validate_scores_in_text(reply)
             if not score_res.passed:
-                reply += f"\n\n*(Note: {'; '.join(score_res.reasons)})*"
+                reply += f"\n\n{answer_status.SCORE_NOTE_PREFIX} {'; '.join(score_res.reasons)})*"
         except Exception:
             pass
 

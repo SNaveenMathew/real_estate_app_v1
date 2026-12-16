@@ -36,8 +36,8 @@ def test_vocabulary_is_a_partition():
     }
 
 
-@pytest.mark.parametrize("code", sorted(st.CODES))
-def test_every_code_round_trips(code):
+@pytest.mark.parametrize("code", sorted(st.CODES - st.DEGRADED))
+def test_every_failure_code_round_trips(code):
     line = st.not_answered(code, "a plain message")
     assert st.status_code(line) == code
     assert st.status_message(line) == "a plain message"
@@ -58,9 +58,24 @@ def test_unknown_code_is_rejected():
         st.not_answered("definitely_not_a_code", "x")
 
 
+def test_a_degraded_success_is_not_a_not_answered_marker():
+    assert st.GROUNDED_FALLBACK in st.CODES and st.is_degraded(st.GROUNDED_FALLBACK)
+    assert st.outcome(st.GROUNDED_FALLBACK) == {
+        "status": st.GROUNDED_FALLBACK,
+        "category": "grounding",
+        "label": st.LABELS[st.GROUNDED_FALLBACK],
+        "retryable": False,
+        "degraded": True,
+        "ok": True,
+    }
+    with pytest.raises(ValueError):
+        st.not_answered(st.GROUNDED_FALLBACK, "x")
+
+
 def test_success_is_not_a_marker():
     assert st.outcome(None)["status"] == st.OK
     assert st.outcome(None)["category"] == "ok"
+    assert st.outcome(None)["ok"] is True and st.outcome(None)["degraded"] is False
     assert st.classify_text("") is None
 
 

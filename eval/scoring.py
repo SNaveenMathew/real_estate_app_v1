@@ -37,7 +37,39 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
+from agents import answer_status
 from eval.golden_set import GoldenExample
+
+#: A PASS is degraded when the validator had to rebuild the answer, or when it kept the draft but marked it with a
+#: validation warning.  The typed code is the primary signal; the markers also classify runs made before the code
+#: existed, so their reports can be regenerated instead of hand-counted.
+DEGRADED_REPLY_MARKERS = answer_status.DEGRADED_REPLY_MARKERS
+
+
+def answer_quality(verdict: str, status_code: str | None, reply: str) -> str | None:
+    """``"clean"`` or ``"degraded"`` for a PASS, else ``None``."""
+    if verdict != "PASS":
+        return None
+    if answer_status.is_degraded(status_code):
+        return "degraded"
+    text = reply or ""
+    return "degraded" if any(marker in text for marker in DEGRADED_REPLY_MARKERS) else "clean"
+
+
+def summarize_pass_quality(records: list[dict]) -> dict:
+    """Count clean and degraded PASS answers from report rows (``id``, ``verdict``, ``answer_status``, ``reply``)."""
+    passed = [r for r in records if r.get("verdict") == "PASS"]
+    degraded_ids = [
+        str(r.get("id"))
+        for r in passed
+        if answer_quality("PASS", r.get("answer_status"), r.get("reply") or "") == "degraded"
+    ]
+    return {
+        "pass_total": len(passed),
+        "pass_clean": len(passed) - len(degraded_ids),
+        "pass_degraded": len(degraded_ids),
+        "degraded_ids": degraded_ids,
+    }
 
 
 @dataclass

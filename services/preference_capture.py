@@ -10,6 +10,7 @@ import hashlib
 import logging
 from typing import Any
 
+from agents import answer_status
 from services import preference_signals as signals
 from services import preference_store as prefs_store
 from services.preference_rules import (
@@ -58,9 +59,9 @@ def record_turn(
         return None
     meta = metadata or {}
     status = str(meta.get("answer_status") or "").strip().lower()
-    # A refusal, an empty result or a failure is not evidence of interest.  Any
-    # future code in answer_status.CODES is non-success automatically.
-    if status and status != "ok":
+    # A refusal, an empty result or a failure is not evidence of interest.  A degraded success (the validator
+    # rebuilt a correct answer from the rows) still is: the user received an answer about the filters they used.
+    if status and status != answer_status.OK and not answer_status.is_degraded(status):
         return None
     try:
         facts = signals.facts_from_turn(question or "", agent_key, plan, meta)

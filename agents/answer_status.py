@@ -35,6 +35,9 @@ data
   sold_home_scope     The sold-home request is beyond the loaded one-county coverage.
 grounding
   ungrounded_entity   A reply stated a place or property address that the tool result did not contain.
+  grounded_fallback   The validator rebuilt the answer from the returned rows because the draft was not grounded.
+                      This is a DEGRADED SUCCESS, not a failure: the reply carries the rebuilt answer and no
+                      NOT_ANSWERED marker, and the typed code travels in turn metadata.
 sql
   sql_invalid         The statement was rejected by the contract/validator, so it never ran.          (retryable)
   sql_execution_error The database rejected or failed the statement (binder/catalog/runtime).         (retryable)
@@ -90,6 +93,24 @@ SOLD_HOME_SCOPE = "sold_home_scope"
 
 # ── Grounding ────────────────────────────────────────────────────────────────
 UNGROUNDED_ENTITY = "ungrounded_entity"
+GROUNDED_FALLBACK = "grounded_fallback"
+
+#: The exact opening the validator writes when it rebuilds an answer from structured rows.  Kept beside the code so
+#: the renderer and the eval report share one string: reports of runs made before the typed code existed still count
+#: these replies as degraded by their marker.
+GROUNDED_FALLBACK_PREFIX = "Based on the verified tool results ("
+
+#: Markers the validator and the house agent append when they kept a reply but flagged it.  They are shared with the
+#: eval report so a wording change cannot silently stop counting those PASS answers as degraded.
+VALIDATION_WARNING_PREFIX = "⚠️ **Validation warning:**"
+GUARDRAIL_NOTE_PREFIX = "*(Guardrail note:"
+SCORE_NOTE_PREFIX = "*(Note:"
+DEGRADED_REPLY_MARKERS = (
+    GROUNDED_FALLBACK_PREFIX,
+    VALIDATION_WARNING_PREFIX,
+    GUARDRAIL_NOTE_PREFIX,
+    SCORE_NOTE_PREFIX,
+)
 
 # ── SQL ──────────────────────────────────────────────────────────────────────
 SQL_INVALID = "sql_invalid"
@@ -135,6 +156,7 @@ CODES = frozenset(
         RESULT_EMPTY,
         SOLD_HOME_SCOPE,
         UNGROUNDED_ENTITY,
+        GROUNDED_FALLBACK,
         SQL_INVALID,
         SQL_EXECUTION_ERROR,
         ROUTE_NOT_FOUND,
@@ -168,6 +190,7 @@ CATEGORY = {
     RESULT_EMPTY: "data",
     SOLD_HOME_SCOPE: "data",
     UNGROUNDED_ENTITY: "grounding",
+    GROUNDED_FALLBACK: "grounding",
     SQL_INVALID: "sql",
     SQL_EXECUTION_ERROR: "sql",
     ROUTE_NOT_FOUND: "routing",
@@ -200,6 +223,7 @@ LABELS = {
     RESULT_EMPTY: "no matching rows",
     SOLD_HOME_SCOPE: "sold-home data covers one county",
     UNGROUNDED_ENTITY: "reply named an unreturned place or address",
+    GROUNDED_FALLBACK: "answer rebuilt from tool rows",
     SQL_INVALID: "statement rejected",
     SQL_EXECUTION_ERROR: "statement failed",
     ROUTE_NOT_FOUND: "no route",
@@ -220,6 +244,10 @@ LABELS = {
 
 #: Codes a retry inside the same turn can plausibly fix.  Everything else needs the user or an operator.
 RETRYABLE = frozenset({UNPLANNABLE, PLACE_MISSING, SQL_INVALID, SQL_EXECUTION_ERROR, RESULT_EMPTY})
+
+#: Codes that describe a correct but reduced answer, not a failure.  The eval report counts PASS answers with one of
+#: these separately from clean PASS answers.
+DEGRADED = frozenset({GROUNDED_FALLBACK})
 
 #: User-safe sentence for a code whose technical detail must never reach the user verbatim.  Digit-free by construction.
 LIMITATION_TEXT = {
@@ -278,6 +306,8 @@ _STATUS = re.compile(r"(?:\A|\[RESULT\][ \t]*\n)[ \t]*NOT_ANSWERED\[([a-z_]+)\]:
 def not_answered(code: str, message: str) -> str:
     if code not in CODES:
         raise ValueError(f"unknown answer status code: {code!r}")
+    if code in DEGRADED:
+        raise ValueError(f"{code!r} is a degraded success, not a NOT_ANSWERED code")
     return f"NOT_ANSWERED[{code}]: {message.strip()}"
 
 
@@ -293,6 +323,11 @@ def status_code(text) -> str | None:
         return None
     m = _STATUS.search(text)
     return m.group(1) if m else None
+
+
+def from_validation(reply, status_out: dict | None = None) -> str | None:
+    """The turn status of a validated reply: a typed marker wins, else the validator's degraded status."""
+    return status_code(reply) or (status_out or {}).get("answer_status")
 
 
 def status_message(text) -> str:
@@ -311,6 +346,11 @@ def is_retryable(text) -> bool:
     return status_code(text) in RETRYABLE
 
 
+def is_degraded(code: str | None) -> bool:
+    """True when a typed status names a correct but reduced answer (for example a rebuilt grounded fallback)."""
+    return code in DEGRADED
+
+
 def category(code: str | None) -> str:
     return CATEGORY.get(code or OK, "ok" if code in (None, OK) else "internal")
 
@@ -320,9 +360,21 @@ def label(code: str | None) -> str:
 
 
 def outcome(code: str | None) -> dict:
-    """The typed summary an orchestrator/API/eval harness returns for a step (``status`` is ``ok`` on success)."""
+    """The typed summary an orchestrator/API/eval harness returns for a step.
+
+    ``ok`` is True for a clean success and for a degraded success (a correct answer that was rebuilt or flagged);
+    ``degraded`` says which one it is.
+    """
     code = code or OK
-    return {"status": code, "category": category(code), "label": label(code), "retryable": code in RETRYABLE}
+    degraded = code in DEGRADED
+    return {
+        "status": code,
+        "category": category(code),
+        "label": label(code),
+        "retryable": code in RETRYABLE,
+        "degraded": degraded,
+        "ok": code == OK or degraded,
+    }
 
 
 # ── Classification of everything that is not already a status line ───────────
