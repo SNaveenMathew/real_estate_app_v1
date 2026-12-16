@@ -213,6 +213,78 @@ def test_equivalent_and_idiomatic_statements_are_accepted(fx, name):
     assert codes(VALID[name], plan_for(NRI_Q)) == set(), name
 
 
+@pytest.mark.parametrize(
+    "case,sql,violation,expected_rows",
+    [
+        ("reference mean", GOOD, None, [(41.0,)]),
+        ("alias, same meaning", VALID["aliases and explicit INNER JOIN"], None, [(41.0,)]),
+        ("negated city", GOOD.replace(ENT, ENT.replace(" = ", " <> ")), "missing_entity_filter", None),
+        ("maximum for mean", GOOD.replace("AVG(", "MAX("), None, [(42.0,)]),
+        ("duplicate mapping", GOOD, None, [(367 / 9,)]),
+    ],
+    ids=["reference", "alias", "negated-city", "wrong-aggregate", "join-weighting"],
+)
+def test_pittsburgh_mean_demo(fx, monkeypatch, case, sql, violation, expected_rows):
+    """Offline teaching example. Run just this test with pytest -q -s to see each decision."""
+    from agents.tools import _validate_sql_against_plan
+    from config import settings
+    from db.duckdb_store import get_conn
+
+    monkeypatch.setattr(settings, "sql_contract_mode", "enforce")
+    plan = plan_for(NRI_Q)
+    assert codes(sql, plan) == ({violation} if violation else set())
+    if violation:
+        with pytest.raises(ValueError, match="SQL contract violated"):
+            _validate_sql_against_plan(sql, plan)
+        print(f"{case:20} | rejected ({violation}) | not executed")
+        return
+
+    _validate_sql_against_plan(sql, plan)
+    conn = get_conn()
+    if case == "duplicate mapping":
+        rows = _check_join_weighting(conn, sql)
+    else:
+        rows = conn.execute(sql).fetchall()
+    assert rows == expected_rows
+    # Two Pittsburgh counties, each with tract scores 40, 41, 42 in census_fixture.
+    matches_mean = rows == [(41.0,)]
+    assert matches_mean == (case not in {"maximum for mean", "duplicate mapping"})
+    print(f"{case:20} | accepted | result {rows[0][0]} | expected mean matches: {matches_mean}")
+
+
+def _check_join_weighting(conn, sql):
+    """Change the temporary fixture, leaving the validated SQL and plan untouched."""
+    counts = sql.replace("AVG(nri_tracts.risk_score)", "COUNT(*), COUNT(DISTINCT nri_tracts.tract_fips)")
+    assert conn.execute(counts).fetchone() == (6, 6)
+    conn.execute("BEGIN TRANSACTION")
+    try:
+        # Swap a 42 and a 40 across counties. Same six scores, different county means.
+        conn.execute(
+            "UPDATE nri_tracts SET risk_score = 82 - risk_score WHERE tract_fips IN ('42003000300', '42007000100')"
+        )
+        assert conn.execute(sql).fetchone() == (41.0,)
+        # Simulate a repeated metro/county crosswalk record. The first county sums to 121.
+        conn.execute(
+            "INSERT INTO cbsa_counties SELECT * FROM cbsa_counties "
+            "WHERE state_fips = '42' AND county_fips = '003' AND cbsa_code = "
+            "(SELECT msa_code FROM census_msa WHERE name = 'Pittsburgh, PA Metro Area')"
+        )
+        assert conn.execute(counts).fetchone() == (9, 6)
+        rows = conn.execute(sql).fetchall()
+        # Collapse the mapping keys before joining. Never deduplicate the scores.
+        repaired = sql.replace(
+            "JOIN cbsa_counties ON",
+            "JOIN (SELECT DISTINCT cbsa_code, state_fips, county_fips FROM cbsa_counties) AS cbsa_counties ON",
+        )
+        assert conn.execute(repaired).fetchone() == (41.0,)
+        assert conn.execute(repaired.replace("AVG(nri_tracts.risk_score)", "COUNT(*)")).fetchone() == (6,)
+        print("Tracts: 6 -> 6 | joined rows: 6 -> 9 | mean after fixing mapping keys: 41.0")
+    finally:
+        conn.execute("ROLLBACK")
+    assert conn.execute(counts).fetchone() == (6, 6)
+    return rows
+
+
 def test_self_joins_and_correlated_subqueries_are_accepted(fx):
     plan = plan_for("How many houses are in Pittsburgh?")
     sql = "SELECT h.house_id FROM houses h WHERE h.city = 'Pittsburgh' AND h.price > (SELECT AVG(x.price) FROM houses x WHERE x.city = h.city)"
