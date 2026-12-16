@@ -120,7 +120,7 @@ def _top_n(text):
         return None
     raw = m.group(1).lower()
     n = _NUMBER_WORDS.get(raw) if raw in _NUMBER_WORDS else int(raw)
-    return n if 1 <= n <= 1000 else None
+    return n if n is not None and 1 <= n <= 1000 else None
 
 
 def _concept_explicit_op(concept: dict, text_low: str):
@@ -462,7 +462,7 @@ def build_query_plan(request: str, requirements: str = "", plan: str = "", scope
             try:
                 if len(schema.relationship_path(tables | {candidate}, pins)) < len(tables):
                     continue  # no catalog path: leave it out, and let the plan report say so
-            except Exception:
+            except Exception:  # best-effort: a catalog path that cannot be computed must not drop the other tables
                 continue
             tables.add(candidate)
 
