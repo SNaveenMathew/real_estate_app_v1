@@ -1,5 +1,6 @@
 {
  "_note": "Findings that existed before the census hardening; a NEW finding fails tests/test_catalog_contract.py. Fix it, or add it here deliberately in the same change.",
+ "budget": 13,
  "accepted": [
   "warning:duplicate_alias:arms_length_sale",
   "warning:duplicate_alias:house_missing_walk",
