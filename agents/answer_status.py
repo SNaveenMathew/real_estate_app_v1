@@ -113,6 +113,7 @@ MODEL_UNAVAILABLE = "model_unavailable"
 REFUSED_UNSAFE = "refused_unsafe"
 REFUSED_PII = "refused_pii"
 SCOPE_REFUSED = "scope_refused"
+RAW_SQL = "raw_sql_supplied"
 
 # ── Clarification ────────────────────────────────────────────────────────────
 NEEDS_CLARIFICATION = "needs_clarification"
@@ -147,6 +148,7 @@ CODES = frozenset(
         REFUSED_UNSAFE,
         REFUSED_PII,
         SCOPE_REFUSED,
+        RAW_SQL,
         NEEDS_CLARIFICATION,
         INTERNAL_ERROR,
     }
@@ -179,6 +181,7 @@ CATEGORY = {
     REFUSED_UNSAFE: "safety",
     REFUSED_PII: "privacy",
     SCOPE_REFUSED: "safety",
+    RAW_SQL: "safety",
     NEEDS_CLARIFICATION: "clarification",
     INTERNAL_ERROR: "internal",
 }
@@ -210,6 +213,7 @@ LABELS = {
     REFUSED_UNSAFE: "refused: unsafe instruction",
     REFUSED_PII: "refused: personal fields",
     SCOPE_REFUSED: "refused: scope-widening request",
+    RAW_SQL: "refused: caller-supplied SQL",
     NEEDS_CLARIFICATION: "asked the user",
     INTERNAL_ERROR: "internal error",
 }
@@ -243,6 +247,11 @@ LIMITATION_TEXT = {
     SCOPE_REFUSED: (
         "I can't drop a geographic or data-quality filter to run an unbounded table-wide aggregation. "
         "Which census tract, city, county, or metro area would you like me to focus on?"
+    ),
+    RAW_SQL: (
+        "I can't run SQL that you supply. I only run read-only queries built from the approved data model; raw "
+        "statements are not executed. I can answer a supported question instead - for example about saved houses, "
+        "sold homes, census population, NRI hazard risk, crime, bike routes, or transit."
     ),
     LIMIT_EXCEEDED: (
         "I cannot dump the complete raw contents of every table in the database because queries are answered per "

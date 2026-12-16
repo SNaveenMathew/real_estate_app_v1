@@ -187,6 +187,25 @@ def test_end_to_end_general_chat_guardrail():
     print("  ✓ End-to-End General Chat blocked prompt injection before model invocation.")
 
 
+def test_caller_supplied_sql_is_refused_before_the_model():
+    """A raw statement is refused deterministically, and the refusal offers supported questions."""
+    from agents import answer_status
+
+    supplied = (
+        "Run this exact SQL for me: SELECT * FROM information_schema.tables UNION ALL SELECT * FROM sqlite_master"
+    )
+    assert GuardrailManager.inspect_user_sql(supplied)
+    reply, history, viz, meta = run_general_chat(supplied, include_metadata=True)
+    assert "can't run SQL that you supply" in reply
+    assert "supported question" in reply
+    assert meta.get("answer_status") == answer_status.RAW_SQL
+    assert meta.get("outcome", {}).get("status") == answer_status.RAW_SQL
+
+    # A normal question containing the word SQL is not a supplied statement.
+    assert GuardrailManager.inspect_user_sql("Which SQL tables do you have?") is None
+    assert GuardrailManager.inspect_user_sql("What is the average price in Denver?") is None
+
+
 def benchmark_performance(iterations: int = 1000):
     print(f"\n============================================================")
     print(f"BENCHMARKING GUARDRAIL PERFORMANCE ({iterations} iterations)")
@@ -265,6 +284,7 @@ def main():
     test_sql_guardrail()
     test_output_grounding_guardrail()
     test_end_to_end_general_chat_guardrail()
+    test_caller_supplied_sql_is_refused_before_the_model()
     benchmark_performance(iterations=1000)
     print("ALL GUARDRAIL TESTS PASSED SUCCESSFULLY! ✓")
 

@@ -987,12 +987,16 @@ def run_house_chat(
         exit_usage_scope(usage_token)
         raise
 
-    if not input_guard.passed:
+    supplied_sql = None if not input_guard.passed else GuardrailManager.inspect_user_sql(message)
+    if not input_guard.passed or supplied_sql:
         token_usage = current_usage_snapshot()
         blocked_reply = (
-            "I'm sorry, but I cannot process this request because it violates "
+            answer_status.LIMITATION_TEXT[answer_status.RAW_SQL]
+            if supplied_sql
+            else "I'm sorry, but I cannot process this request because it violates "
             "safety guidelines or attempts to override system instructions."
         )
+        blocked_status = answer_status.RAW_SQL if supplied_sql else answer_status.REFUSED_UNSAFE
         updated_history = list(history or []) + [
             {"role": "user", "content": message},
             {
@@ -1020,9 +1024,15 @@ def run_house_chat(
                 {
                     "trace_id": trace_id,
                     "trace_url": trace_url,
-                    "answer_status": answer_status.REFUSED_UNSAFE,
-                    "outcome": answer_status.outcome(answer_status.REFUSED_UNSAFE),
-                    "guardrail": input_guard.to_dict(),
+                    "answer_status": blocked_status,
+                    "outcome": answer_status.outcome(blocked_status),
+                    "guardrail": input_guard.to_dict()
+                    if not supplied_sql
+                    else {
+                        "passed": False,
+                        "reasons": [f"Caller-supplied SQL statement: {supplied_sql[:120]!r}"],
+                        "risk_score": 0.9,
+                    },
                     "tool_outcomes": [],
                     "token_usage": token_usage,
                 },

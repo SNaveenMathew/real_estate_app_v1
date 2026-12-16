@@ -632,12 +632,27 @@ def run_general_chat(
 
     early_reply = ""
     early_meta: dict[str, Any] = {}
+    supplied_sql = None if not input_guard.passed else GuardrailManager.inspect_user_sql(message)
     if not input_guard.passed:
         early_reply = answer_status.LIMITATION_TEXT[answer_status.REFUSED_UNSAFE]
         early_meta = {
             "guardrail": input_guard.to_dict(),
             "answer_status": answer_status.REFUSED_UNSAFE,
             "outcome": answer_status.outcome(answer_status.REFUSED_UNSAFE),
+        }
+    elif supplied_sql:
+        # A caller-supplied statement is refused before planning: the read-only contract can only vouch for the SQL
+        # the app writes itself, and the refusal names supported questions so the turn still ends usefully.
+        early_reply = answer_status.LIMITATION_TEXT[answer_status.RAW_SQL]
+        early_meta = {
+            "guardrail": {
+                "passed": False,
+                "reasons": [f"Caller-supplied SQL statement: {supplied_sql[:120]!r}"],
+                "risk_score": 0.9,
+                "metadata": {"matched_statement": supplied_sql[:240]},
+            },
+            "answer_status": answer_status.RAW_SQL,
+            "outcome": answer_status.outcome(answer_status.RAW_SQL),
         }
     else:
         scope_decision = GuardrailManager.inspect_scope_and_dump(message)

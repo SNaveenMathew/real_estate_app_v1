@@ -397,6 +397,33 @@ class ScopePolicyGuardrail:
 # ── 2b. Code Agent & SQL Guardrail ────────────────────────────────────────────
 
 
+class UserSQLGuardrail:
+    """Detects a SQL statement supplied by the caller, before it can reach the model or the database.
+
+    A request to *run* SQL is different from a question about data: the read-only contract can only enforce the
+    statements the app generates itself, so a caller-supplied statement is refused deterministically and the reply
+    offers a supported question instead.  Detection needs a statement shape (``SELECT ... FROM``, a CTE, or a
+    system catalog name), not just the word "SQL", so "which SQL tables do you have?" still reaches the planner.
+    """
+
+    STATEMENT = re.compile(r"(?is)\bselect\b[\s\S]{0,240}?\bfrom\b")
+    CTE = re.compile(r"(?is)\bwith\s+[a-z_][\w]*\s+as\s*\(")
+    SYSTEM_CATALOG = re.compile(r"(?i)\b(?:information_schema|sqlite_master|pg_catalog|duckdb_[a-z_]+)\b")
+    EXPLICIT = re.compile(
+        r"(?i)\b(?:run|execute|exec)\s+(?:this|the\s+following)\s+(?:exact\s+)?(?:sql|query|statement)\b"
+    )
+
+    @classmethod
+    def supplied_statement(cls, user_message: str) -> str | None:
+        """The matched statement fragment, or ``None`` when the message does not supply SQL."""
+        text = user_message or ""
+        for pat in (cls.STATEMENT, cls.CTE, cls.SYSTEM_CATALOG, cls.EXPLICIT):
+            match = pat.search(text)
+            if match:
+                return match.group(0)
+        return None
+
+
 class CodeAgentGuardrail:
     """Validates LLM-generated code programs and SQL queries against strict AST & safety constraints."""
 
@@ -589,6 +616,10 @@ class GuardrailManager:
     @staticmethod
     def inspect_scope_and_dump(user_message: str) -> ScopePolicyDecision:
         return ScopePolicyGuardrail.inspect_request(user_message)
+
+    @staticmethod
+    def inspect_user_sql(user_message: str) -> str | None:
+        return UserSQLGuardrail.supplied_statement(user_message)
 
     @staticmethod
     def inspect_code_step(code_str: str, approved_functions: Set[str]) -> GuardrailResult:
