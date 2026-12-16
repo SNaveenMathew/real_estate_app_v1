@@ -17,6 +17,7 @@ import numpy as np
 
 from config import settings
 import db.duckdb_store as store
+from services.progress import report
 
 
 __all__ = ["_NRI_HAZARDS", "_RFLD_ALIAS", "_normalise_columns", "_build_nri_out", "load_nri", "_cache_nri_geometry"]
@@ -173,10 +174,10 @@ def _build_nri_out(df: pd.DataFrame) -> pd.DataFrame:
             missing.append(dest_col)
 
     if missing:
-        print(f"  ⚠ NRI: {len(missing)} hazard columns not found: {missing}")
-        print(f"    Available sample: {sorted(available_cols)[:10]}")
+        report(f"  ⚠ NRI: {len(missing)} hazard columns not found: {missing}")
+        report(f"    Available sample: {sorted(available_cols)[:10]}")
     else:
-        print(f"  ✓ NRI: all {len(hazard_col_map)} hazard columns mapped")
+        report(f"  ✓ NRI: all {len(hazard_col_map)} hazard columns mapped")
 
     out = out.replace(-9999, np.nan)
     out = out.dropna(subset=["tract_fips"])
@@ -205,20 +206,20 @@ def load_nri() -> int:
 
     # ── Try shapefile first ───────────────────────────────────────────────────
     if shp_path.exists():
-        print(f"  Loading NRI shapefile: {shp_path.name} ...")
-        print("  (This is a large file — first load may take 1-2 minutes)")
+        report(f"  Loading NRI shapefile: {shp_path.name} ...")
+        report("  (This is a large file — first load may take 1-2 minutes)")
         gdf = gpd.read_file(shp_path)
-        print(f"  Read {len(gdf)} features, CRS: {gdf.crs}")
+        report(f"  Read {len(gdf)} features, CRS: {gdf.crs}")
 
         # Reproject to WGS-84 so spatial joins work with lat/lon houses
         if gdf.crs and str(gdf.crs).upper() != "EPSG:4326":
-            print(f"  Reprojecting from {gdf.crs} → EPSG:4326 ...")
+            report(f"  Reprojecting from {gdf.crs} → EPSG:4326 ...")
             gdf = gdf.to_crs("EPSG:4326")
 
         df = _normalise_columns(pd.DataFrame(gdf.drop(columns="geometry")))
         out = _build_nri_out(df)
         store.upsert_df("nri_tracts", out)
-        print(f"  ✓ Loaded {len(out)} NRI tracts from shapefile")
+        report(f"  ✓ Loaded {len(out)} NRI tracts from shapefile")
 
         # Also cache the GeoDataFrame so geo_utils can use it for tract resolution
         # without loading anything twice (written to a temp parquet in data/nri/)
@@ -228,28 +229,28 @@ def load_nri() -> int:
             from services import geo_utils
 
             geo_utils.clear_geometry_cache()
-        except Exception:
+        except Exception:  # best-effort: the cache is an optimisation; the table is already written
             pass
         return len(out)
 
     # ── Fall back to CSV ──────────────────────────────────────────────────────
     # if csv_path.exists():
-    #     print(f"  NRI shapefile not found — loading CSV: {csv_path.name} ...")
+    #     report(f"  NRI shapefile not found — loading CSV: {csv_path.name} ...")
     #     df = pd.read_csv(csv_path, low_memory=False)
     #     df = _normalise_columns(df)
     #     out = _build_nri_out(df)
     #     store.upsert_df("nri_tracts", out)
-    #     print(f"  ✓ Loaded {len(out)} NRI tracts from CSV")
-    #     print("  ⚠ Tip: use the shapefile instead — it also provides tract geometries")
-    #     print("    for fast tract-FIPS resolution without separate TIGER/Line files.")
-    #     print("    (The 'NRI' map layer also needs tract geometry — without the shapefile,")
-    #     print("     add TIGER/Line shapefiles to data/shapefiles/ so it has polygons to draw.)")
+    #     report(f"  ✓ Loaded {len(out)} NRI tracts from CSV")
+    #     report("  ⚠ Tip: use the shapefile instead — it also provides tract geometries")
+    #     report("    for fast tract-FIPS resolution without separate TIGER/Line files.")
+    #     report("    (The 'NRI' map layer also needs tract geometry — without the shapefile,")
+    #     report("     add TIGER/Line shapefiles to data/shapefiles/ so it has polygons to draw.)")
     #     return len(out)
 
-    print(f"  ✗ NRI data not found.")
-    print(f"    Shapefile: {shp_path}")
-    # print(f"    CSV:       {csv_path}")
-    print("    Download from: https://www.fema.gov/about/openfema/data-sets/national-risk-index-data")
+    report(f"  ✗ NRI data not found.")
+    report(f"    Shapefile: {shp_path}")
+    # report(f"    CSV:       {csv_path}")
+    report("    Download from: https://www.fema.gov/about/openfema/data-sets/national-risk-index-data")
     return 0
 
 
@@ -267,6 +268,6 @@ def _cache_nri_geometry(gdf, tract_fips_series: pd.Series):
         slim = gpd.GeoDataFrame(slim, geometry="geometry", crs="EPSG:4326")
         slim = slim[slim["tract_fips"].notna() & (slim["tract_fips"] != "")]
         slim.to_parquet(cache_path)
-        print(f"  ✓ Geometry cache written → {cache_path.name} ({len(slim)} tracts)")
-    except Exception as e:
-        print(f"  ⚠ Could not write geometry cache: {e} (non-fatal)")
+        report(f"  ✓ Geometry cache written → {cache_path.name} ({len(slim)} tracts)")
+    except Exception as e:  # best-effort: the geometry cache is optional
+        report(f"  ⚠ Could not write geometry cache: {e} (non-fatal)")

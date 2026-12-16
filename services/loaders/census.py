@@ -16,6 +16,7 @@ import pandas as pd
 
 from config import settings
 import db.duckdb_store as store
+from services.progress import report
 
 
 __all__ = [
@@ -73,17 +74,17 @@ def load_census_tracts() -> int:
             if "1400000US" in flat:
                 path = c
                 break
-        except Exception:
+        except Exception:  # best-effort: skip a candidate file that is not a tract table
             continue
 
     if path is None:
-        print(f"  Census tract file not found in: {census_dir}")
-        print("  Download DECENNIALPL2020.P1-Data.csv from data.census.gov")
-        print("  Geography filter: Census Tracts → All United States")
-        print("  Save as: data/census/DECENNIALPL2020_P1_tract.csv")
+        report(f"  Census tract file not found in: {census_dir}")
+        report("  Download DECENNIALPL2020.P1-Data.csv from data.census.gov")
+        report("  Geography filter: Census Tracts → All United States")
+        report("  Save as: data/census/DECENNIALPL2020_P1_tract.csv")
         return 0
 
-    print(f"  Loading census tract populations: {path.name}")
+    report(f"  Loading census tract populations: {path.name}")
 
     # Read with all-string dtype to avoid numeric parse issues in header rows
     raw = pd.read_csv(path, encoding="utf-8-sig", dtype=str, low_memory=False)
@@ -100,8 +101,8 @@ def load_census_tracts() -> int:
     data = raw[raw[geo_col].str.startswith("1400000US", na=False)].copy()
 
     if data.empty:
-        print(f"  Error: no rows starting with '1400000US' found in {path.name}")
-        print(f"  Columns: {list(raw.columns[:5])}")
+        report(f"  Error: no rows starting with '1400000US' found in {path.name}")
+        report(f"  Columns: {list(raw.columns[:5])}")
         return 0
 
     # Population column — P1_001N (new) or P1_001 (legacy)
@@ -110,8 +111,8 @@ def load_census_tracts() -> int:
         None,
     )
     if pop_col is None:
-        print(f"  Error: population column (P1_001N or P1_001) not found.")
-        print(f"  Columns: {list(data.columns[:10])}")
+        report(f"  Error: population column (P1_001N or P1_001) not found.")
+        report(f"  Columns: {list(data.columns[:10])}")
         return 0
 
     name_col = next((c for c in data.columns if c.upper() == "NAME"), None)
@@ -133,10 +134,10 @@ def load_census_tracts() -> int:
         conn.execute("DELETE FROM census_tracts")
         store.upsert_df("census_tracts", out)
         conn.execute("COMMIT")
-    except Exception:
+    except Exception:  # cleanup: roll back the partial load, then re-raise
         conn.execute("ROLLBACK")
         raise
-    print(f"  ✓ Loaded {len(out):,} census tract populations")
+    report(f"  ✓ Loaded {len(out):,} census tract populations")
     # Connecticut moved from 8 counties to 9 planning regions in 2022 and the tract GEOIDs moved with them
     # (090xx -> 091xx), while this 2020-vintage file keeps the old prefix. Re-key from nri_tracts (current
     # vintage) so tract -> county -> CBSA -> MSA -> ZHVI keeps Connecticut houses.
@@ -144,12 +145,12 @@ def load_census_tracts() -> int:
 
     rekeyed = repair_ct_tract_codes(conn)
     if rekeyed:
-        print(f"  ✓ Re-keyed {rekeyed:,} Connecticut tracts to 2022 planning-region codes")
+        report(f"  ✓ Re-keyed {rekeyed:,} Connecticut tracts to 2022 planning-region codes")
     legacy = conn.execute("SELECT COUNT(*) FROM census_tracts WHERE tract_fips LIKE '090%'").fetchone()[0]
     if legacy:
-        print(f"  ⚠ {legacy:,} Connecticut tracts are still on pre-2022 county codes (090xx):")
-        print("    load NRI first (python setup_data.py --only nri) and re-run census, or start the app -")
-        print("    the repair re-keys them from nri_tracts as soon as that table has Connecticut rows.")
+        report(f"  ⚠ {legacy:,} Connecticut tracts are still on pre-2022 county codes (090xx):")
+        report("    load NRI first (python setup_data.py --only nri) and re-run census, or start the app -")
+        report("    the repair re-keys them from nri_tracts as soon as that table has Connecticut rows.")
     return len(out)
 
 
@@ -438,35 +439,35 @@ def load_census_msa() -> int:
     candidates = [p for p in candidates if not (str(p) in seen or seen.add(str(p)))]
 
     if not candidates:
-        print(f"  Census MSA file not found in: {census_dir}")
-        print("  Expected: DECENNIALPL2020_P1_msa.csv (or any DECENNIALPL2020_P1*.csv)")
-        print("  Download table DECENNIALPL2020.P1 from data.census.gov")
-        print("  → Geography: Metropolitan/Micropolitan Statistical Areas → All")
+        report(f"  Census MSA file not found in: {census_dir}")
+        report("  Expected: DECENNIALPL2020_P1_msa.csv (or any DECENNIALPL2020_P1*.csv)")
+        report("  Download table DECENNIALPL2020.P1 from data.census.gov")
+        report("  → Geography: Metropolitan/Micropolitan Statistical Areas → All")
         return 0
 
     path = candidates[0]
-    print(f"  Loading MSA populations: {path.name}")
+    report(f"  Loading MSA populations: {path.name}")
     try:
         raw = pd.read_csv(path, encoding="utf-8-sig", low_memory=False, dtype=str)
-    except Exception as e:
-        print(f"  Error reading file: {e}")
+    except Exception as e:  # best-effort: report the unreadable file and keep setup running
+        report(f"  Error reading file: {e}")
         return 0
 
     # ── Detect and parse ──────────────────────────────────────────────────
     fmt = _detect_msa_format(raw)
-    print(f"  Detected format: {fmt}")
+    report(f"  Detected format: {fmt}")
 
     try:
         if fmt == "wide":
             parsed = _load_msa_wide(raw)
         else:
             parsed = _load_msa_long(raw)
-    except Exception as e:
-        print(f"  Parse error: {e}")
+    except Exception as e:  # best-effort: report the unparseable file and keep setup running
+        report(f"  Parse error: {e}")
         return 0
 
     if parsed.empty:
-        print("  No records extracted from file")
+        report("  No records extracted from file")
         return 0
 
     # ── Ensure required columns ───────────────────────────────────────────
@@ -482,7 +483,7 @@ def load_census_msa() -> int:
     parsed = parsed[parsed["name"].str.strip() != ""]
     parsed = parsed.drop_duplicates(subset=["name"])
 
-    print(f"  Parsed {len(parsed)} MSAs")
+    report(f"  Parsed {len(parsed)} MSAs")
 
     # ── Match CBSA codes by name (multi-strategy) ─────────────────────────
     try:
@@ -491,7 +492,7 @@ def load_census_msa() -> int:
             FROM cbsa_counties
             WHERE cbsa_title IS NOT NULL
         """)
-    except Exception:
+    except Exception:  # best-effort: MSAs load without a crosswalk, with a NULL code
         cbsa_df = pd.DataFrame(columns=["cbsa_code", "cbsa_title"])
 
     if not cbsa_df.empty:
@@ -522,9 +523,9 @@ def load_census_msa() -> int:
                 match_tiers["none"] += 1
 
         parsed["msa_code"] = codes
-        print(f"  CBSA code matched: {matched}/{len(parsed)} MSAs")
+        report(f"  CBSA code matched: {matched}/{len(parsed)} MSAs")
 
-        print(
+        report(
             f"    Exact: {match_tiers['exact']}  "
             f"City+state fallback: {match_tiers['city_state']}  "
             f"City-only fallback: {match_tiers['city_only']}  "
@@ -532,10 +533,10 @@ def load_census_msa() -> int:
         )
         if match_tiers["none"]:
             unmatched = parsed[parsed["msa_code"].isna()]["name"].tolist()
-            print(f"  ⚠ Still unmatched (likely not in CBSA delineation file): {unmatched[:5]}")
+            report(f"  ⚠ Still unmatched (likely not in CBSA delineation file): {unmatched[:5]}")
     else:
-        print("  ⚠ cbsa_counties not loaded yet — msa_code will be NULL")
-        print("    Load cbsa_counties first, then re-run: python setup_data.py --only census")
+        report("  ⚠ cbsa_counties not loaded yet — msa_code will be NULL")
+        report("    Load cbsa_counties first, then re-run: python setup_data.py --only census")
 
     # Rows without a msa_code can still be useful for name-based queries.
     # Use a hash of the name as a fallback key so the table has no NULL PKs.
@@ -548,7 +549,7 @@ def load_census_msa() -> int:
     out = parsed[["msa_code", "geo_id", "name", "population"]]
 
     store.upsert_df("census_msa", out)
-    print(f"  ✓ Loaded {len(out)} MSA populations into census_msa")
+    report(f"  ✓ Loaded {len(out)} MSA populations into census_msa")
     return len(out)
 
 
@@ -567,20 +568,20 @@ def repair_msa_codes() -> int:
     # Load current X-coded rows
     x_rows = store.query("SELECT msa_code, name FROM census_msa WHERE msa_code LIKE 'X%'")
     if x_rows.empty:
-        print("  No X-coded msa_codes found — nothing to repair.")
+        report("  No X-coded msa_codes found — nothing to repair.")
         return 0
 
-    print(f"  Repairing {len(x_rows)} X-coded msa_codes using multi-strategy matching...")
+    report(f"  Repairing {len(x_rows)} X-coded msa_codes using multi-strategy matching...")
 
     # Build CBSA lookup
     try:
         cbsa_df = store.query("SELECT DISTINCT cbsa_code, cbsa_title FROM cbsa_counties WHERE cbsa_title IS NOT NULL")
-    except Exception as e:
-        print(f"  Error reading cbsa_counties: {e}")
+    except Exception as e:  # best-effort: report the missing crosswalk and keep setup running
+        report(f"  Error reading cbsa_counties: {e}")
         return 0
 
     if cbsa_df.empty:
-        print("  cbsa_counties is empty — cannot repair. Load it first.")
+        report("  cbsa_counties is empty — cannot repair. Load it first.")
         return 0
 
     lookup = _build_cbsa_lookup(cbsa_df)
@@ -599,18 +600,18 @@ def repair_msa_codes() -> int:
             still_unmatched.append(name)
 
     still_x = int(store.query("SELECT COUNT(*) as n FROM census_msa WHERE msa_code LIKE 'X%'").iloc[0]["n"])
-    print(f"  ✓ Repaired {repaired} rows. Remaining X-codes: {still_x}")
+    report(f"  ✓ Repaired {repaired} rows. Remaining X-codes: {still_x}")
     if still_unmatched:
-        print(
+        report(
             f"  These {len(still_unmatched)} MSAs have no matching CBSA code "
             f"(likely genuinely absent from your delineation file vintage):"
         )
         for name in still_unmatched[:10]:
-            print(f"    • {name}")
+            report(f"    • {name}")
         if len(still_unmatched) > 10:
-            print(f"    ... and {len(still_unmatched) - 10} more")
-        print()
-        print("  These MSAs cannot be joined to NRI data, but they don't affect")
-        print("  the flood risk query (they're typically small Micro areas).")
+            report(f"    ... and {len(still_unmatched) - 10} more")
+        report()
+        report("  These MSAs cannot be joined to NRI data, but they don't affect")
+        report("  the flood risk query (they're typically small Micro areas).")
 
     return repaired

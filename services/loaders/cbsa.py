@@ -16,6 +16,7 @@ import pandas as pd
 
 from config import settings
 import db.duckdb_store as store
+from services.progress import report
 
 
 __all__ = ["load_cbsa_crosswalk"]
@@ -47,12 +48,12 @@ def load_cbsa_crosswalk() -> int:
     candidates = [p for p in candidates if not (str(p) in seen or seen.add(str(p)))]
 
     if not candidates:
-        print(f"  CBSA crosswalk not found in: {census_dir}")
-        print("  Download delineation file from Census Bureau and save to data/census/")
+        report(f"  CBSA crosswalk not found in: {census_dir}")
+        report("  Download delineation file from Census Bureau and save to data/census/")
         return 0
 
     path = candidates[0]
-    print(f"  Loading CBSA crosswalk: {path.name}")
+    report(f"  Loading CBSA crosswalk: {path.name}")
 
     suffix = path.suffix.lower()
     try:
@@ -62,10 +63,10 @@ def load_cbsa_crosswalk() -> int:
         else:
             try:
                 df = pd.read_csv(path, encoding="utf-8-sig", skiprows=2, dtype=str, low_memory=False)
-            except Exception:
+            except Exception:  # fallback: retry the same file with latin-1
                 df = pd.read_csv(path, encoding="latin-1", skiprows=2, dtype=str, low_memory=False)
-    except Exception as e:
-        print(f"  Error reading {path.name}: {e}")
+    except Exception as e:  # best-effort: report the unreadable file and keep setup running
+        report(f"  Error reading {path.name}: {e}")
         return 0
 
     df.columns = df.columns.str.strip()
@@ -96,9 +97,9 @@ def load_cbsa_crosswalk() -> int:
 
     needed = ["cbsa_code", "state_fips", "county_fips"]
     if not all(c in df.columns for c in needed):
-        print(f"  Could not find required columns. Mapped columns: {list(df.columns)}")
-        print("  Expected: 'CBSA Code', 'FIPS State Code', 'FIPS County Code'")
-        print("  (Column names vary by Census vintage — check the file header)")
+        report(f"  Could not find required columns. Mapped columns: {list(df.columns)}")
+        report("  Expected: 'CBSA Code', 'FIPS State Code', 'FIPS County Code'")
+        report("  (Column names vary by Census vintage — check the file header)")
         return 0
 
     df = df.dropna(subset=needed)
@@ -115,5 +116,5 @@ def load_cbsa_crosswalk() -> int:
 
     out = df[["cbsa_code", "cbsa_title", "msa_type", "state_fips", "county_fips", "county_name", "state_name"]]
     store.upsert_df("cbsa_counties", out)
-    print(f"  ✓ Loaded {len(out)} CBSA→county mappings")
+    report(f"  ✓ Loaded {len(out)} CBSA→county mappings")
     return len(out)

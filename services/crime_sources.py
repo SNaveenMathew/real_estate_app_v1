@@ -46,6 +46,8 @@ from typing import Optional
 
 import pandas as pd
 
+from services.progress import report
+
 
 # ── Column resolution helpers ─────────────────────────────────────────────
 
@@ -97,7 +99,7 @@ def read_table(path: Path, wanted: dict[str, list[str]], required: list[str]) ->
     try:
         header_cols = _peek_columns(path)
     except Exception as e:
-        print(f"    Skipping {path.name}: could not read header ({e})")
+        report(f"    Skipping {path.name}: could not read header ({e})")
         return None
 
     resolved: dict[str, str] = {}
@@ -109,13 +111,13 @@ def read_table(path: Path, wanted: dict[str, list[str]], required: list[str]) ->
     missing = [f for f in required if f not in resolved]
     if missing:
         preview = header_cols[:12] + (["..."] if len(header_cols) > 12 else [])
-        print(f"    Skipping {path.name}: missing required column(s) {missing} (columns found: {preview})")
+        report(f"    Skipping {path.name}: missing required column(s) {missing} (columns found: {preview})")
         return None
 
     try:
         df = _read_full(path, usecols=list(resolved.values()))
     except Exception as e:
-        print(f"    Skipping {path.name}: read error ({e})")
+        report(f"    Skipping {path.name}: read error ({e})")
         return None
 
     df = df.rename(columns={raw: logical for logical, raw in resolved.items()})

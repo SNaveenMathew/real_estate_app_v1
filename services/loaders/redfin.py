@@ -22,6 +22,7 @@ from config import settings
 import db.duckdb_store as store
 from services.crime_sources import CRIME_CITY_KEYS
 from services.zillow_sources import normalize_zip5
+from services.progress import report
 
 
 __all__ = [
@@ -135,7 +136,7 @@ def _extract_snapshot_date(filename: str) -> str | None:
                 dt = datetime(int(y), int(mo), int(d))
                 if 2000 <= dt.year <= 2030:
                     return dt.date().isoformat()
-            except Exception:
+            except Exception:  # best-effort: an unresolved crime city stays empty
                 continue
     return None
 
@@ -155,12 +156,12 @@ def _house_msa_codes(tract_fips: pd.Series) -> pd.Series:
     blank = pd.Series([None] * len(tract_fips), index=tract_fips.index, dtype=object)
     try:
         counties = store.query("SELECT state_fips, county_fips, cbsa_code FROM cbsa_counties")
-    except Exception:
+    except Exception:  # best-effort: houses load without msa_code when the crosswalk is absent
         counties = None
     if counties is None or getattr(counties, "empty", True):
-        print("  \u26a0 cbsa_counties is empty: houses load without msa_code, so metro-level joins return nothing.")
-        print("    Load the CBSA crosswalk first: python setup_data.py --only census")
-        print("    (msa_code is backfilled automatically on the next start once the crosswalk exists)")
+        report("  \u26a0 cbsa_counties is empty: houses load without msa_code, so metro-level joins return nothing.")
+        report("    Load the CBSA crosswalk first: python setup_data.py --only census")
+        report("    (msa_code is backfilled automatically on the next start once the crosswalk exists)")
         return blank
     lookup = {
         str(r.state_fips).zfill(2) + str(r.county_fips).zfill(3): r.cbsa_code
@@ -176,12 +177,12 @@ def load_redfin(geo_utils=None) -> int:
     redfin_dir = settings.redfin_dir
     csv_files = list(redfin_dir.glob("*.csv"))
     if not csv_files:
-        print("  No Redfin CSV files found in data/redfin/")
+        report("  No Redfin CSV files found in data/redfin/")
         return 0
 
     all_rows = []
     for path in csv_files:
-        print(f"  Loading Redfin: {path.name}")
+        report(f"  Loading Redfin: {path.name}")
         # Peek the header so the zip column can be forced to text at parse
         # time. Without this, pandas infers an all-digit zip column as a
         # number and silently drops any leading zero (e.g. Cambridge, MA
@@ -190,15 +191,15 @@ def load_redfin(geo_utils=None) -> int:
         # place.
         try:
             header_cols = list(pd.read_csv(path, nrows=0, encoding="utf-8-sig").columns)
-        except Exception as e:
-            print(f"    Error: {e}")
+        except Exception as e:  # best-effort: skip this file and load the others
+            report(f"    Error: {e}")
             continue
         zip_like_raw = {"zip", "zip/postal code"}  # raw headers _REDFIN_COL_MAP maps to "zip"
         dtype_overrides = {c: str for c in header_cols if c.strip().lower() in zip_like_raw}
         try:
             df = pd.read_csv(path, encoding="utf-8-sig", low_memory=False, dtype=dtype_overrides or None)
-        except Exception as e:
-            print(f"    Error: {e}")
+        except Exception as e:  # best-effort: skip this file and load the others
+            report(f"    Error: {e}")
             continue
 
         # Normalize column names
@@ -218,7 +219,7 @@ def load_redfin(geo_utils=None) -> int:
 
         # lat/lon required
         if "lat" not in df.columns or "lon" not in df.columns:
-            print(f"    Warning: lat/lon columns not found in {path.name}, skipping")
+            report(f"    Warning: lat/lon columns not found in {path.name}, skipping")
             continue
 
         df["lat"] = pd.to_numeric(df["lat"], errors="coerce")
@@ -304,12 +305,12 @@ def load_redfin(geo_utils=None) -> int:
 
     # # Spatial join to get census tract FIPS (if geo_utils available)
     # if geo_utils and combined["tract_fips"].isna().any():
-    #     print(f"  Resolving census tracts for {combined['tract_fips'].isna().sum()} houses...")
+    #     report(f"  Resolving census tracts for {combined['tract_fips'].isna().sum()} houses...")
     #     combined = geo_utils.assign_tract_fips(combined)
 
     # Spatial join for tract FIPS on the deduplicated latest set
     if geo_utils and latest["tract_fips"].isna().any():
-        print(f"  Resolving census tracts for {int(latest['tract_fips'].isna().sum())} houses...")
+        report(f"  Resolving census tracts for {int(latest['tract_fips'].isna().sum())} houses...")
         latest = geo_utils.assign_tract_fips(latest)
         # Propagate resolved tract_fips back to combined for snapshots
         tract_map = latest.set_index("house_id")["tract_fips"].to_dict()
@@ -337,10 +338,10 @@ def load_redfin(geo_utils=None) -> int:
     #     combined['created_at'] = pd.to_datetime(combined['created_at']).dt.strftime('%Y-%m-%d')
 
     # store.upsert_houses(combined)
-    # print(f"  Loaded {len(combined)} houses into DuckDB")
+    # report(f"  Loaded {len(combined)} houses into DuckDB")
     # return len(combined)
 
     n_unique = latest["house_id"].nunique()
     n_total = len(combined)
-    print(f"  Loaded {n_unique} unique houses ({n_total} total rows → {n_total - n_unique} historical snapshots)")
+    report(f"  Loaded {n_unique} unique houses ({n_total} total rows → {n_total - n_unique} historical snapshots)")
     return n_unique

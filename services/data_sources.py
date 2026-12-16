@@ -56,7 +56,7 @@ import pandas as pd
 
 from config import settings
 import db.duckdb_store as store
-from services import data_loader
+from services import data_loader, progress
 from services.crime_sources import CRIME_PARSERS, _find_col as _find_crime_col, read_table as crime_read_table
 
 
@@ -71,17 +71,20 @@ def _safe_filename(name: str) -> str:
 
 
 def _capture(fn: Callable[[], int]) -> tuple[int, str]:
-    """Run fn() with stdout captured; return (result, captured_text). Every
-    services.data_loader function reports progress/warnings via print(), so this
-    is how refresh_source surfaces them to the UI without changing any loader."""
+    """Run fn() and return (result, captured_text).
+
+    Loaders report through ``services.progress``; a few helpers (the geocoder) still write to
+    stdout, so both streams go to the same buffer.  The log handler filters on the calling
+    thread, so two refreshes running at once cannot read each other's lines.
+    """
     buf = io.StringIO()
-    with contextlib.redirect_stdout(buf):
+    with contextlib.redirect_stdout(buf), progress.capture(buf):
         result = fn()
     return result, buf.getvalue()
 
 
 def _warnings_from_log(log_text: str) -> list[str]:
-    """Pull the actionable lines (skips/warnings/errors) out of a loader's printed
+    """Pull the actionable lines (skips/warnings/errors) out of a loader's captured
     output so the UI can show *why* something didn't load, not just a row count."""
     out = []
     for line in log_text.splitlines():
@@ -98,7 +101,7 @@ def _precheck_redfin_file(path: Path) -> tuple[bool, str]:
     `precheck` field (see refresh_source) rather than called directly."""
     try:
         df = pd.read_csv(path, encoding="utf-8-sig", low_memory=False, nrows=5000)
-    except Exception as e:
+    except Exception as e:  # best-effort: the precheck reports the read failure to the caller
         return False, f"Could not read this file as CSV: {e}"
     df.columns = df.columns.str.strip().str.lower()
     col_rename = {c: data_loader._REDFIN_COL_MAP[c] for c in df.columns if c in data_loader._REDFIN_COL_MAP}
@@ -119,14 +122,14 @@ def _precheck_sold_file(path: Path) -> tuple[bool, str]:
     field (see refresh_source) rather than called directly."""
     try:
         df = pd.read_csv(path, low_memory=False, nrows=5000, dtype=str)
-    except Exception as e:
+    except Exception as e:  # best-effort: the precheck reports the read failure to the caller
         return False, f"Could not read this file as CSV: {e}"
     if df.empty:
         return False, "This file has no data rows."
     parser = data_loader._detect_parser(list(df.columns))
     try:
         parsed = parser.parse(df, path.name)
-    except Exception as e:
+    except Exception as e:  # best-effort: the precheck reports the parse failure to the caller
         return False, f"Could not parse this file as sold-homes data: {e}"
     if parsed is None or parsed.empty:
         return False, "No usable sale records were found in this file."
@@ -144,7 +147,7 @@ def _make_crime_precheck(parser) -> Callable[[Path], tuple[bool, str]]:
     def _check(path: Path) -> tuple[bool, str]:
         try:
             df = crime_read_table(path, parser._WANTED, parser._REQUIRED)
-        except Exception as e:
+        except Exception as e:  # best-effort: the precheck reports the read failure to the caller
             return False, f"Could not read this file: {e}"
         if df is None:
             return False, (
@@ -173,8 +176,8 @@ def _run_nri() -> int:
         # leave that bridge empty or tied to the previous geometry snapshot.
         try:
             data_loader.load_bike_route_tracts()
-        except Exception as exc:
-            print(f"  ⚠ NRI loaded, but bike route/tract bridge was not rebuilt: {exc}")
+        except Exception as exc:  # best-effort: NRI rows are loaded; the bridge can be rebuilt later
+            progress.report(f"  ⚠ NRI loaded, but bike route/tract bridge was not rebuilt: {exc}")
     return n
 
 
@@ -196,9 +199,9 @@ def _run_cbsa() -> int:
         try:
             filled = schema_ddl.backfill_house_msa_codes(store.get_conn(), force=True)
             if filled:
-                print(f"  ✓ Filled msa_code on {filled:,} houses from the refreshed crosswalk")
-        except Exception as exc:
-            print(f"  ⚠ Crosswalk loaded, but house msa_code backfill failed: {exc}")
+                progress.report(f"  ✓ Filled msa_code on {filled:,} houses from the refreshed crosswalk")
+        except Exception as exc:  # best-effort: the crosswalk is loaded; the backfill retries at startup
+            progress.report(f"  ⚠ Crosswalk loaded, but house msa_code backfill failed: {exc}")
     return n
 
 
@@ -225,15 +228,15 @@ def _refresh_missing_commutes() -> None:
 
         snap = asyncio.run(commute.refresh_now("missing"))
         if snap.get("state") == "done":
-            print(f"  ✓ {snap.get('message', 'Commute estimates refreshed')}")
-    except Exception as exc:
-        print(f"  ⚠ Redfin loaded, but commute catch-up was skipped: {exc}")
+            progress.report(f"  ✓ {snap.get('message', 'Commute estimates refreshed')}")
+    except Exception as exc:  # best-effort: Redfin rows are loaded; the next start retries commutes
+        progress.report(f"  ⚠ Redfin loaded, but commute catch-up was skipped: {exc}")
 
 
 def _run_sold() -> int:
     n = data_loader.load_sold_homes(run_geocoding=True, geo_utils=None)
     matched = store.match_sold_to_houses()
-    print(f"  ✓ {matched} sold record(s) linked to houses as historical snapshots")
+    progress.report(f"  ✓ {matched} sold record(s) linked to houses as historical snapshots")
     return n
 
 
@@ -294,7 +297,7 @@ def _precheck_zillow_file(path: Path) -> tuple[bool, str]:
 
     try:
         header_cols = _peek_header(path)
-    except Exception as e:
+    except Exception as e:  # best-effort: the precheck reports the read failure to the caller
         return False, f"Could not read this file as CSV: {e}"
     if not header_cols:
         return False, "This file is empty."

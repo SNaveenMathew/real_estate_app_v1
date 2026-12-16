@@ -1,3 +1,5 @@
+import logging
+
 import duckdb
 import pandas as pd
 
@@ -163,11 +165,11 @@ def test_house_msa_codes_resolve_through_the_county_crosswalk(fresh_db):
     assert list(codes) == ["35300", None, None]
 
 
-def test_house_msa_codes_warn_when_the_crosswalk_is_not_loaded(fresh_db, capsys):
-    assert list(data_loader._house_msa_codes(pd.Series(["09170141600"]))) == [None]
+def test_house_msa_codes_warn_when_the_crosswalk_is_not_loaded(fresh_db, caplog):
+    with caplog.at_level(logging.INFO, logger="services.loaders"):
+        assert list(data_loader._house_msa_codes(pd.Series(["09170141600"]))) == [None]
 
-    out = capsys.readouterr().out
-    assert "cbsa_counties is empty" in out and "--only census" in out
+    assert "cbsa_counties is empty" in caplog.text and "--only census" in caplog.text
 
 
 def test_backfill_house_msa_codes_fills_only_empty_rows(fresh_db):

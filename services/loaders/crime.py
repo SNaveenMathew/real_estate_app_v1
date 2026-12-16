@@ -18,6 +18,7 @@ import numpy as np
 
 from config import settings
 import db.duckdb_store as store
+from services.progress import report
 from services.crime_sources import CRIME_PARSERS, CRIME_CITY_KEYS
 from services.crime_taxonomy import classify_crime_text
 
@@ -103,7 +104,7 @@ def load_crime() -> int:
     """
     crime_root = settings.data_dir / "crime"
     if not crime_root.exists():
-        print(f"  No crime data directory found at {crime_root}")
+        report(f"  No crime data directory found at {crime_root}")
         return 0
 
     all_rows = []
@@ -115,22 +116,22 @@ def load_crime() -> int:
         if not files:
             continue
 
-        print(
+        report(
             f"  {parser.city_label}: {len(files)} file(s) — "
             f"{', '.join(f.name for f in files[:4])}"
             f"{', ...' if len(files) > 4 else ''}"
         )
         try:
             raw = parser.load_raw(city_dir, files)
-        except Exception as e:
-            print(f"    Error loading {parser.city_label}: {e}")
+        except Exception as e:  # best-effort: one city's export must not stop the others
+            report(f"    Error loading {parser.city_label}: {e}")
             import traceback
 
             traceback.print_exc()
             continue
 
         if raw is None or raw.empty:
-            print(f"    No usable rows for {parser.city_label}")
+            report(f"    No usable rows for {parser.city_label}")
             continue
 
         df = raw.copy()
@@ -150,10 +151,10 @@ def load_crime() -> int:
             df = df[df["lat"].between(lat_lo, lat_hi) & df["lon"].between(lon_lo, lon_hi)]
         dropped = before - len(df)
         if dropped:
-            print(f"    Dropped {dropped:,} row(s): missing/invalid date, lat, lon, or outside the expected area")
+            report(f"    Dropped {dropped:,} row(s): missing/invalid date, lat, lon, or outside the expected area")
 
         if df.empty:
-            print(f"    No valid rows remain for {parser.city_label}")
+            report(f"    No valid rows remain for {parser.city_label}")
             continue
 
         df = df.reset_index(drop=True)
@@ -184,7 +185,7 @@ def load_crime() -> int:
         n_by_cat = df["category_label"].value_counts()
         top3 = ", ".join(f"{k} ({v:,})" for k, v in n_by_cat.head(3).items())
         yr_lo, yr_hi = df["year"].min(), df["year"].max()
-        print(f"    ✓ {len(df):,} incidents ({int(yr_lo)}–{int(yr_hi)}) — top categories: {top3}")
+        report(f"    ✓ {len(df):,} incidents ({int(yr_lo)}–{int(yr_hi)}) — top categories: {top3}")
 
         # Surface what's landing in the catch-all bucket so classification
         # gaps are visible instead of silently averaging away. Some of this
@@ -207,15 +208,15 @@ def load_crime() -> int:
                 .value_counts()
                 .head(10)
             )
-            print(
+            report(
                 f"    ⚠ {other_n:,} ({other_pct:.0f}%) incidents fell into "
                 f"'Other/Unclassified'. Most common unclassified raw text "
                 f"for {parser.city_label}:"
             )
             for txt, n in top_unclassified.items():
                 snippet = txt if len(txt) <= 80 else txt[:77] + "..."
-                print(f"        {n:>7,}×  {snippet}")
-            print(
+                report(f"        {n:>7,}×  {snippet}")
+            report(
                 f"      → If real crime types are being missed above, add "
                 f"keyword patterns for them in services/crime_taxonomy.py."
             )
@@ -223,7 +224,7 @@ def load_crime() -> int:
         all_rows.append(df[_CRIME_SCHEMA_COLS])
 
     if not all_rows:
-        print(
+        report(
             f"  No crime data loaded. Expected folders like "
             f"data/crime/chicago/, data/crime/pittsburgh/, etc. "
             f"(supported cities: {', '.join(CRIME_CITY_KEYS)})"
@@ -234,7 +235,7 @@ def load_crime() -> int:
     before = len(combined)
     combined = combined.drop_duplicates(subset=["incident_id"])
     if len(combined) != before:
-        print(f"  Deduplicated {before - len(combined):,} row(s) with a repeated incident_id")
+        report(f"  Deduplicated {before - len(combined):,} row(s) with a repeated incident_id")
 
     cities = combined["city"].dropna().unique().tolist()
     conn = store.get_conn()
@@ -244,8 +245,8 @@ def load_crime() -> int:
         conn.execute(f"DELETE FROM crime_incidents WHERE city IN ({placeholders})", cities)
         store.upsert_df("crime_incidents", combined)
         conn.execute("COMMIT")
-    except Exception:
+    except Exception:  # cleanup: roll back the partial load, then re-raise
         conn.execute("ROLLBACK")
         raise
-    print(f"  ✓ {len(combined):,} total crime incidents loaded across {combined['city'].nunique()} cities")
+    report(f"  ✓ {len(combined):,} total crime incidents loaded across {combined['city'].nunique()} cities")
     return len(combined)

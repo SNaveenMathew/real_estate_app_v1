@@ -48,6 +48,8 @@ from typing import Optional
 
 import pandas as pd
 
+from services.progress import report
+
 # Matches Zillow's month-end column headers, e.g. "2024-01-31".
 _DATE_COL_RE = re.compile(r"^\d{4}-\d{1,2}-\d{1,2}$")
 _ZIP_DIGITS_RE = re.compile(r"[^0-9]")
@@ -158,14 +160,14 @@ def melt_wide_file(path: Path, value_name: str) -> Optional[pd.DataFrame]:
     try:
         header_cols = _peek_header(path)
     except Exception as e:
-        print(f"    Skipping {path.name}: could not read file ({e})")
+        report(f"    Skipping {path.name}: could not read file ({e})")
         return None
 
     resolved = {logical: _find_col(header_cols, cands) for logical, cands in _ID_COLUMNS.items()}
     missing_required = [f for f in _REQUIRED if not resolved.get(f)]
     if missing_required:
         preview = header_cols[:12] + (["..."] if len(header_cols) > 12 else [])
-        print(
+        report(
             f"    Skipping {path.name}: missing required column(s) {missing_required} "
             f"— doesn't look like a Zillow region export (columns found: {preview})"
         )
@@ -173,7 +175,7 @@ def melt_wide_file(path: Path, value_name: str) -> Optional[pd.DataFrame]:
 
     date_cols = [c for c in header_cols if _DATE_COL_RE.match(str(c).strip())]
     if not date_cols:
-        print(f"    Skipping {path.name}: no date columns found (expected headers like '2024-01-31')")
+        report(f"    Skipping {path.name}: no date columns found (expected headers like '2024-01-31')")
         return None
 
     id_cols_present = {logical: col for logical, col in resolved.items() if col}
@@ -183,7 +185,7 @@ def melt_wide_file(path: Path, value_name: str) -> Optional[pd.DataFrame]:
     try:
         raw = _read_selected(path, dtype=dtype, usecols=usecols)
     except Exception as e:
-        print(f"    Skipping {path.name}: could not read file ({e})")
+        report(f"    Skipping {path.name}: could not read file ({e})")
         return None
 
     df = raw.rename(columns={col: logical for logical, col in id_cols_present.items()})
@@ -201,7 +203,7 @@ def melt_wide_file(path: Path, value_name: str) -> Optional[pd.DataFrame]:
     long = long.dropna(subset=["date", value_name])
     dropped = before - len(long)
     if dropped:
-        print(f"    Dropped {dropped:,} row(s) with a missing date or value")
+        report(f"    Dropped {dropped:,} row(s) with a missing date or value")
 
     # Fill in any logical column this particular file didn't have, so every
     # file's output lines up under the same columns before concatenation.
@@ -258,16 +260,16 @@ class ZillowSourceBase:
 
         frames = []
         for path in files:
-            print(f"    Reading {path.name}...")
+            report(f"    Reading {path.name}...")
             long = melt_wide_file(path, cls.value_column)
             if long is None or long.empty:
                 if long is not None:
-                    print(f"    No usable rows in {path.name}")
+                    report(f"    No usable rows in {path.name}")
                 continue
             n_regions = long["region_id"].nunique()
             types = ", ".join(sorted(t for t in long["region_type"].dropna().unique().tolist()))
             date_lo, date_hi = long["date"].min(), long["date"].max()
-            print(
+            report(
                 f"      \u2713 {n_regions:,} regions"
                 f"{' (' + types + ')' if types else ''}, "
                 f"{date_lo.date()} to {date_hi.date()}"

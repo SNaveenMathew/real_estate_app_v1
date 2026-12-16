@@ -19,6 +19,7 @@ from typing import Optional
 
 from config import settings
 from services import http_client
+from services.progress import report
 
 
 # ── Source 1: NRI geometry cache (parquet written by data_loader.load_nri) ──
@@ -37,10 +38,10 @@ def _load_nri_geometry() -> Optional[gpd.GeoDataFrame]:
             gdf = gdf.set_crs("EPSG:4326")
         elif str(gdf.crs).upper() != "EPSG:4326":
             gdf = gdf.to_crs("EPSG:4326")
-        print(f"  Loaded NRI geometry cache: {len(gdf):,} tracts")
+        report(f"  Loaded NRI geometry cache: {len(gdf):,} tracts")
         return gdf[["tract_fips", "geometry"]]
     except Exception as e:
-        print(f"  Could not load NRI geometry cache: {e}")
+        report(f"  Could not load NRI geometry cache: {e}")
         return None
 
 
@@ -59,7 +60,7 @@ def _load_tiger_shapefiles() -> Optional[gpd.GeoDataFrame]:
             gdf = gpd.read_file(shp)
             gdfs.append(gdf)
         except Exception as e:
-            print(f"  Could not read {shp.name}: {e}")
+            report(f"  Could not read {shp.name}: {e}")
     if not gdfs:
         return None
 
@@ -71,12 +72,12 @@ def _load_tiger_shapefiles() -> Optional[gpd.GeoDataFrame]:
             combined["tract_fips"] = combined[col].astype(str).str.zfill(11)
             break
     else:
-        print("  Warning: no GEOID column in TIGER/Line shapefiles")
+        report("  Warning: no GEOID column in TIGER/Line shapefiles")
         return None
 
     if str(combined.crs).upper() != "EPSG:4326":
         combined = combined.to_crs("EPSG:4326")
-    print(f"  Loaded TIGER/Line shapefiles: {len(combined):,} tracts")
+    report(f"  Loaded TIGER/Line shapefiles: {len(combined):,} tracts")
     return combined[["tract_fips", "geometry"]]
 
 
@@ -114,7 +115,7 @@ def clear_geometry_cache() -> None:
 def assign_tract_fips_spatial(df: pd.DataFrame) -> pd.DataFrame:
     tracts_gdf = _load_tracts_gdf()
     if tracts_gdf is None:
-        print("  No geometry source found — falling back to Census Geocoder API")
+        report("  No geometry source found — falling back to Census Geocoder API")
         return assign_tract_fips_api(df)
 
     pts = gpd.GeoDataFrame(
@@ -151,7 +152,7 @@ def _get_tract_from_api(lat: float, lon: float) -> Optional[str]:
 def assign_tract_fips_api(df: pd.DataFrame) -> pd.DataFrame:
     df = df.copy()
     needs = df["tract_fips"].isna()
-    print(f"  Census Geocoder API: resolving {needs.sum()} tracts (~{needs.sum() * 0.15:.0f}s)…")
+    report(f"  Census Geocoder API: resolving {needs.sum()} tracts (~{needs.sum() * 0.15:.0f}s)…")
     for idx in df[needs].index:
         lat, lon = df.at[idx, "lat"], df.at[idx, "lon"]
         if pd.isna(lat) or pd.isna(lon):

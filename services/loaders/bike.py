@@ -18,6 +18,7 @@ import pandas as pd
 from config import settings
 import db.duckdb_store as store
 from db.common import json_safe
+from services.progress import report
 
 
 __all__ = [
@@ -73,13 +74,13 @@ def load_bike_routes() -> int:
 
     bike_root = settings.data_dir / "bike"
     if not bike_root.exists():
-        print(f"  No bike data directory found at {bike_root}")
+        report(f"  No bike data directory found at {bike_root}")
         return 0
 
     rows = []
     city_dirs = sorted(p for p in bike_root.iterdir() if p.is_dir())
     if not city_dirs:
-        print(f"  No city folders found under {bike_root}")
+        report(f"  No city folders found under {bike_root}")
         return 0
 
     for city_dir in city_dirs:
@@ -94,20 +95,20 @@ def load_bike_routes() -> int:
                 continue
 
             for shp_path in shp_files:
-                print(f"  {city}: {layer_label} — {shp_path.name}")
+                report(f"  {city}: {layer_label} — {shp_path.name}")
                 try:
                     gdf = gpd.read_file(shp_path)
                     if gdf.empty:
-                        print("    No features found")
+                        report("    No features found")
                         continue
                     if gdf.crs is None:
-                        print("    ⚠ Missing CRS; skipping file")
+                        report("    ⚠ Missing CRS; skipping file")
                         continue
                     if str(gdf.crs).upper() != "EPSG:4326":
                         gdf = gdf.to_crs("EPSG:4326")
                     gdf = gdf[gdf.geometry.notna() & ~gdf.geometry.is_empty].copy()
                     if gdf.empty:
-                        print("    No non-empty geometries found")
+                        report("    No non-empty geometries found")
                         continue
 
                     for i, (_, feature) in enumerate(gdf.iterrows()):
@@ -132,22 +133,22 @@ def load_bike_routes() -> int:
                                 "properties_json": _json.dumps(props, ensure_ascii=False),
                             }
                         )
-                    print(f"    ✓ {len(gdf):,} features")
-                except Exception as e:
-                    print(f"    Error loading {shp_path}: {e}")
+                    report(f"    ✓ {len(gdf):,} features")
+                except Exception as e:  # best-effort: one unreadable layer must not stop the other cities
+                    report(f"    Error loading {shp_path}: {e}")
                     import traceback
 
                     traceback.print_exc()
 
     if not rows:
-        print("  No recognized bike route shapefiles found. Expected paths like")
-        print("  data/bike/pittsburgh/Bike Lanes/Bike Lanes.shp")
+        report("  No recognized bike route shapefiles found. Expected paths like")
+        report("  data/bike/pittsburgh/Bike Lanes/Bike Lanes.shp")
         return 0
 
     out = pd.DataFrame(rows)
     out = out.drop_duplicates(subset=["route_id"])
     store.upsert_df("bike_routes", out)
-    print(f"  ✓ {len(out):,} bike route features loaded across {out['city'].nunique()} cities")
+    report(f"  ✓ {len(out):,} bike route features loaded across {out['city'].nunique()} cities")
     return len(out)
 
 
@@ -167,7 +168,7 @@ def load_bike_route_tracts() -> int:
     conn = store.get_conn()
     if routes.empty:
         conn.execute("DELETE FROM bike_route_tracts")
-        print("  - No bike routes; route-to-tract bridge cleared")
+        report("  - No bike routes; route-to-tract bridge cleared")
         return 0
 
     geoms = shapely.from_geojson(routes["geometry_json"].astype(str).to_numpy())
@@ -179,7 +180,7 @@ def load_bike_route_tracts() -> int:
     routes_gdf = routes_gdf[routes_gdf.geometry.notna() & ~routes_gdf.geometry.is_empty].copy()
     if routes_gdf.empty:
         conn.execute("DELETE FROM bike_route_tracts")
-        print("  ⚠ Bike routes have no usable geometry; route-to-tract bridge cleared")
+        report("  ⚠ Bike routes have no usable geometry; route-to-tract bridge cleared")
         return 0
 
     tracts = geo_utils._load_tracts_gdf()
@@ -187,7 +188,7 @@ def load_bike_route_tracts() -> int:
         # Leaving the previous bridge in place would make an empty/removed geometry source
         # look healthy. Clear it so coverage and join health report the real state.
         conn.execute("DELETE FROM bike_route_tracts")
-        print("  ⚠ No tract geometry available; route-to-tract bridge cleared")
+        report("  ⚠ No tract geometry available; route-to-tract bridge cleared")
         return 0
 
     # Restrict the national tract layer to the routes' footprint before the
@@ -200,7 +201,7 @@ def load_bike_route_tracts() -> int:
     tracts = tracts.drop_duplicates(subset=["tract_fips"])
     if tracts.empty:
         conn.execute("DELETE FROM bike_route_tracts")
-        print("  ⚠ No tract polygons intersect the bike routes; route-to-tract bridge cleared")
+        report("  ⚠ No tract polygons intersect the bike routes; route-to-tract bridge cleared")
         return 0
 
     utm = routes_gdf.estimate_utm_crs() or "EPSG:32617"
@@ -225,7 +226,7 @@ def load_bike_route_tracts() -> int:
             continue
         try:
             overlap = route_geom.intersection(tract_geom).length
-        except Exception:
+        except Exception:  # best-effort: a row without a usable geometry adds no overlap
             continue
         if overlap > 1.0:  # ignore point/boundary touches; 1 m is the noise floor
             overlaps.append((row.route_id, row.tract_fips, float(overlap)))
@@ -246,9 +247,9 @@ def load_bike_route_tracts() -> int:
             )
             conn.unregister("__bike_route_tracts")
         conn.execute("COMMIT")
-    except Exception:
+    except Exception:  # cleanup: roll back the partial bridge, then re-raise
         conn.execute("ROLLBACK")
         raise
 
-    print(f"  ✓ {len(out):,} route/tract overlaps across {out['route_id'].nunique() if not out.empty else 0:,} routes")
+    report(f"  ✓ {len(out):,} route/tract overlaps across {out['route_id'].nunique() if not out.empty else 0:,} routes")
     return len(out)

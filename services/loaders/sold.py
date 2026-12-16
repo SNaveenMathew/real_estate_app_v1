@@ -20,6 +20,7 @@ import db.duckdb_store as store
 
 
 from services.loaders.redfin import _REDFIN_COL_MAP, _clean_numeric  # shared Redfin helpers
+from services.progress import report
 
 __all__ = [
     "_NON_ARMS_LENGTH",
@@ -189,7 +190,7 @@ class AlleghenyParser(CountyParserBase):
         valid_street = street.str.strip().ne("")
         if not valid_street.all():
             n_blank = (~valid_street).sum()
-            print(f"    Skipping {n_blank} rows with no street address")
+            report(f"    Skipping {n_blank} rows with no street address")
         df = df[valid_street].copy()
         street = street[valid_street]
         city = city[valid_street]
@@ -475,24 +476,24 @@ def load_sold_homes(run_geocoding: bool = True, geo_utils=None) -> int:
     sold_dir = settings.sold_dir
     csv_files = sorted(sold_dir.rglob("*.csv"))
     if not csv_files:
-        print("  No sold homes CSV files found under data/sold/ (including subfolders)")
+        report("  No sold homes CSV files found under data/sold/ (including subfolders)")
         return 0
 
     all_rows = []
     for path in csv_files:
-        print(f"  Loading sold: {path.name}")
+        report(f"  Loading sold: {path.name}")
         try:
             raw = pd.read_csv(path, encoding="utf-8-sig", low_memory=False)
         except UnicodeDecodeError:
             raw = pd.read_csv(path, encoding="latin-1", low_memory=False)
 
         parser = _detect_parser(list(raw.columns))
-        print(f"    Parser: {parser.__name__} ({parser.county_name})")
+        report(f"    Parser: {parser.__name__} ({parser.county_name})")
 
         try:
             parsed = parser.parse(raw, source_file=path.name)
-        except Exception as e:
-            print(f"    Parse error: {e}")
+        except Exception as e:  # best-effort: skip an unparseable county file
+            report(f"    Parse error: {e}")
             import traceback
 
             traceback.print_exc()
@@ -506,7 +507,7 @@ def load_sold_homes(run_geocoding: bool = True, geo_utils=None) -> int:
         all_rows.append(parsed[_SOLD_SCHEMA_COLS])
         n_al = int((parsed["is_arms_length"] == True).sum())
         n_nal = int((parsed["is_arms_length"] == False).sum())
-        print(f"    {len(parsed)} records: {n_al} arm's-length, {n_nal} non-arm's-length flagged")
+        report(f"    {len(parsed)} records: {n_al} arm's-length, {n_nal} non-arm's-length flagged")
 
     if not all_rows:
         return 0
@@ -519,7 +520,7 @@ def load_sold_homes(run_geocoding: bool = True, geo_utils=None) -> int:
     # ── Geocoding ─────────────────────────────────────────────────────────
     needs_geo = combined["lat"].isna() | combined["lon"].isna()
     if run_geocoding and needs_geo.any():
-        print(f"  Geocoding {needs_geo.sum()} addresses …")
+        report(f"  Geocoding {needs_geo.sum()} addresses …")
         combined = geocode_dataframe(
             combined,
             street_col="address",
@@ -533,12 +534,12 @@ def load_sold_homes(run_geocoding: bool = True, geo_utils=None) -> int:
     # ── Spatial join for any still missing tract_fips ─────────────────────
     needs_tract = combined["tract_fips"].isna() & combined["lat"].notna()
     if geo_utils and needs_tract.any():
-        print(f"  Resolving {needs_tract.sum()} tract FIPS via spatial join …")
+        report(f"  Resolving {needs_tract.sum()} tract FIPS via spatial join …")
         combined = geo_utils.assign_tract_fips(combined)
 
     store.upsert_df("sold_homes", combined)
 
     n_geocoded = int((combined["geocode_status"] == "success").sum())
     n_pending = int(combined["geocode_status"].isna().sum() + (combined["geocode_status"] == "pending").sum())
-    print(f"  ✓ {len(combined)} sold homes loaded ({n_geocoded} geocoded, {n_pending} pending)")
+    report(f"  ✓ {len(combined)} sold homes loaded ({n_geocoded} geocoded, {n_pending} pending)")
     return len(combined)

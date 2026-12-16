@@ -23,6 +23,7 @@ import db.duckdb_store as store
 
 
 from services.loaders.census import _build_cbsa_lookup, _match_msa_to_cbsa  # CBSA matcher
+from services.progress import report
 
 __all__ = [
     "load_transit_agencies",
@@ -61,10 +62,10 @@ def load_transit_agencies() -> int:
         settings.data_dir / "fta" / "September 2026 Raw Monthly Ridership (no adjustments or estimates)_261102.xlsx",
     )
     if not path.exists():
-        print(f"  FTA Ridership file not found at {path}")
+        report(f"  FTA Ridership file not found at {path}")
         return 0
 
-    print("  Loading transit agencies from Ridership Master sheet...")
+    report("  Loading transit agencies from Ridership Master sheet...")
     df = pd.read_excel(path, sheet_name="Master")
     if df.empty:
         return 0
@@ -174,7 +175,7 @@ def load_transit_agencies() -> int:
     out = out[cols].drop_duplicates(subset=["ntd_id", "mode", "tos"])
     store.upsert_df("transit_agencies", out)
     matched_msa = int(out["msa_code"].notna().sum())
-    print(f"  ✓ {len(out):,} transit agency modes loaded ({matched_msa:,} linked to Census MSAs)")
+    report(f"  ✓ {len(out):,} transit agency modes loaded ({matched_msa:,} linked to Census MSAs)")
     return len(out)
 
 
@@ -188,10 +189,10 @@ def load_transit_ridership() -> int:
         settings.data_dir / "fta" / "September 2026 Raw Monthly Ridership (no adjustments or estimates)_261102.xlsx",
     )
     if not path.exists():
-        print(f"  FTA Ridership file not found at {path}")
+        report(f"  FTA Ridership file not found at {path}")
         return 0
 
-    print("  Loading monthly transit ridership from UPT sheet...")
+    report("  Loading monthly transit ridership from UPT sheet...")
     df_upt = pd.read_excel(path, sheet_name="UPT")
     if df_upt.empty:
         return 0
@@ -199,7 +200,7 @@ def load_transit_ridership() -> int:
     month_pattern = re.compile(r"^\d{1,2}/\d{4}$")
     month_cols = [c for c in df_upt.columns if month_pattern.match(str(c))]
     if not month_cols:
-        print("  No monthly columns found in UPT sheet")
+        report("  No monthly columns found in UPT sheet")
         return 0
 
     id_vars = ["NTD ID", "Agency", "Mode", "TOS"]
@@ -240,7 +241,7 @@ def load_transit_ridership() -> int:
         chunk = out.iloc[i * chunk_size : (i + 1) * chunk_size]
         store.upsert_df("transit_ridership", chunk)
 
-    print(f"  ✓ {len(out):,} monthly transit ridership records loaded across {out['ntd_id'].nunique():,} agencies")
+    report(f"  ✓ {len(out):,} monthly transit ridership records loaded across {out['ntd_id'].nunique():,} agencies")
     return len(out)
 
 
@@ -250,10 +251,10 @@ def load_transit_safety() -> int:
     """
     path = getattr(settings, "fta_safety_file", settings.data_dir / "fta" / "S&S Time Series-July 2026_261102.xlsx")
     if not path.exists():
-        print(f"  FTA Safety & Security file not found at {path}")
+        report(f"  FTA Safety & Security file not found at {path}")
         return 0
 
-    print("  Loading safety and security time series from S&S Time Series...")
+    report("  Loading safety and security time series from S&S Time Series...")
     df = pd.read_excel(path, sheet_name="Data", header=2)
     if df.empty:
         return 0
@@ -382,7 +383,7 @@ def load_transit_safety() -> int:
     ]
     out = out[cols].drop_duplicates(subset=["year", "ntd_id", "mode", "tos"])
     store.upsert_df("transit_safety", out)
-    print(f"  ✓ {len(out):,} transit safety records loaded ({out['year'].min()}–{out['year'].max()})")
+    report(f"  ✓ {len(out):,} transit safety records loaded ({out['year'].min()}–{out['year'].max()})")
     return len(out)
 
 
@@ -397,10 +398,10 @@ def load_transit_routes() -> int:
         settings, "fta_routes_shp", settings.data_dir / "fta" / "connections" / "National_Transit_Map_Routes.shp"
     )
     if not path.exists():
-        print(f"  National Transit Map shapefile not found at {path}")
+        report(f"  National Transit Map shapefile not found at {path}")
         return 0
 
-    print("  Loading National Transit Map routes shapefile...")
+    report("  Loading National Transit Map routes shapefile...")
     gdf = pyogrio.read_dataframe(path)
     if gdf.empty:
         return 0
@@ -507,13 +508,13 @@ def load_transit_routes() -> int:
             chunk = out.iloc[i * chunk_size : (i + 1) * chunk_size]
             store.upsert_df("transit_routes", chunk)
             if n_chunks > 1:
-                print(f"    Upserted routes chunk {i + 1}/{n_chunks} ({len(chunk):,} features)")
+                report(f"    Upserted routes chunk {i + 1}/{n_chunks} ({len(chunk):,} features)")
         conn.execute("COMMIT")
-    except Exception:
+    except Exception:  # cleanup: roll back the partial route snapshot, then re-raise
         conn.execute("ROLLBACK")
         raise
 
-    print(f"  ✓ {len(out):,} transit route features loaded across {out['ntd_id'].nunique():,} agencies")
+    report(f"  ✓ {len(out):,} transit route features loaded across {out['ntd_id'].nunique():,} agencies")
     load_transit_route_agencies()
     return len(out)
 
@@ -551,10 +552,10 @@ def load_transit_route_agencies() -> int:
             )
             conn.unregister("__transit_route_agencies")
         conn.execute("COMMIT")
-    except Exception:
+    except Exception:  # cleanup: roll back the partial membership table, then re-raise
         conn.execute("ROLLBACK")
         raise
-    print(
+    report(
         f"  ✓ {len(out):,} route-agency memberships across "
         f"{out['route_uid'].nunique() if not out.empty else 0:,} routes"
     )
@@ -580,13 +581,13 @@ def _build_transit_route_bridge(boundary_table: str, boundary_key: str, bridge_t
     conn = store.get_conn()
     route_count = int(store.query("SELECT COUNT(*) AS n FROM transit_routes").iloc[0]["n"])
     if not route_count:
-        print(f"  ⚠ No transit routes loaded; {bridge_table} left untouched")
+        report(f"  ⚠ No transit routes loaded; {bridge_table} left untouched")
         return 0
     boundary_count = int(
         store.query(f"SELECT COUNT(*) AS n FROM {boundary_table} WHERE {boundary_key} IS NOT NULL").iloc[0]["n"]
     )
     if not boundary_count:
-        print(f"  ⚠ No {boundary_table} loaded; {bridge_table} left untouched")
+        report(f"  ⚠ No {boundary_table} loaded; {bridge_table} left untouched")
         return 0
 
     boundaries = store.query(
@@ -594,7 +595,7 @@ def _build_transit_route_bridge(boundary_table: str, boundary_key: str, bridge_t
         f"WHERE {boundary_key} IS NOT NULL AND geometry_json IS NOT NULL"
     )
     if boundaries.empty:
-        print(f"  ⚠ {boundary_table} has no usable geometry; {bridge_table} left untouched")
+        report(f"  ⚠ {boundary_table} has no usable geometry; {bridge_table} left untouched")
         return 0
     boundaries_gdf = gpd.GeoDataFrame(
         {"boundary_key": boundaries["boundary_key"].astype(str).to_numpy()},
@@ -605,11 +606,11 @@ def _build_transit_route_bridge(boundary_table: str, boundary_key: str, bridge_t
         boundaries_gdf.geometry.notna() & ~boundaries_gdf.geometry.is_empty
     ].drop_duplicates(subset=["boundary_key"])
     if boundaries_gdf.empty:
-        print(f"  ⚠ {boundary_table} has no usable geometry; {bridge_table} left untouched")
+        report(f"  ⚠ {boundary_table} has no usable geometry; {bridge_table} left untouched")
         return 0
     boundaries_m = boundaries_gdf.to_crs("EPSG:5070")
 
-    print(f"  Building {bridge_table} from {route_count:,} transit routes × {len(boundaries_m):,} boundaries...")
+    report(f"  Building {bridge_table} from {route_count:,} transit routes × {len(boundaries_m):,} boundaries...")
     pairs: dict[tuple[str, str], float] = {}
     route_lengths: dict[str, float] = {}
     chunk_size = 5000
@@ -660,12 +661,12 @@ def _build_transit_route_bridge(boundary_table: str, boundary_key: str, bridge_t
             for idx in candidate_idx:
                 try:
                     overlap = route_geom.intersection(nearby_geoms[idx]).length
-                except Exception:
+                except Exception:  # best-effort: a failed intersection adds no overlap
                     continue
                 if overlap > 1.0:  # ignore point/boundary touches
                     key = (str(route_uid), str(nearby_keys[idx]))
                     pairs[key] = pairs.get(key, 0.0) + float(overlap)
-        print(f"    Processed {offset:,}/{route_count:,} routes ({len(pairs):,} overlaps)")
+        report(f"    Processed {offset:,}/{route_count:,} routes ({len(pairs):,} overlaps)")
 
     rows = []
     for (route_uid, boundary_value), overlap_m in pairs.items():
@@ -687,10 +688,10 @@ def _build_transit_route_bridge(boundary_table: str, boundary_key: str, bridge_t
             )
             conn.unregister("__transit_bridge")
         conn.execute("COMMIT")
-    except Exception:
+    except Exception:  # cleanup: roll back the partial bridge, then re-raise
         conn.execute("ROLLBACK")
         raise
-    print(f"  ✓ {len(out):,} transit route/boundary overlap(s) written to {bridge_table}")
+    report(f"  ✓ {len(out):,} transit route/boundary overlap(s) written to {bridge_table}")
     return len(out)
 
 
@@ -708,7 +709,7 @@ def load_fta_data() -> dict[str, int]:
     """
     Ingest all 3 FTA datasets: transit agencies, ridership, safety, and routes.
     """
-    print("\n--- Federal Transit Administration (FTA) Data Ingestion ---")
+    report("\n--- Federal Transit Administration (FTA) Data Ingestion ---")
     n_agencies = load_transit_agencies()
     n_ridership = load_transit_ridership()
     n_safety = load_transit_safety()

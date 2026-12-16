@@ -31,6 +31,7 @@ import pandas as pd
 from config import settings
 import db.duckdb_store as store
 from db.common import json_safe
+from services.progress import report
 
 __all__ = [
     "load_tiger_zcta5",
@@ -180,7 +181,7 @@ def _read_boundary(path: Path, *, columns_only: bool = False, rows: int | None =
             else:
                 info = pyogrio.read_info(path)
             return list(info.get("fields", []))
-        except Exception:
+        except Exception:  # fallback: let the caller retry with geopandas
             # Let boundary_columns() retry with a one-row geopandas read; this
             # covers older pyogrio builds and unusual archives.
             raise
@@ -192,7 +193,7 @@ def _read_boundary(path: Path, *, columns_only: bool = False, rows: int | None =
 
     try:
         return _read(f"zip://{path}") if path.suffix.lower() == ".zip" else _read(path)
-    except Exception:
+    except Exception:  # fallback: a directory read is only retried for a zip
         if path.suffix.lower() != ".zip":
             raise
         member = _shapefile_in_zip(path)
@@ -206,7 +207,7 @@ def boundary_columns(path: Path) -> list[str]:
     """Attribute names of a TIGER shapefile/zip without reading every feature."""
     try:
         cols = _read_boundary(Path(path), columns_only=True)
-    except Exception:
+    except Exception:  # best-effort: column discovery falls back to a one-row read
         cols = []
     if not cols:
         # pyogrio returned no metadata for a format it doesn't inspect; one row
@@ -214,7 +215,7 @@ def boundary_columns(path: Path) -> list[str]:
         try:
             gdf = _read_boundary(Path(path), rows=1)
             cols = [str(c) for c in gdf.columns if str(c).lower() != "geometry"]
-        except Exception:
+        except Exception:  # best-effort: no metadata is not a failed load
             cols = []
     return [str(c) for c in cols]
 
@@ -404,13 +405,13 @@ def _replace_table(table: str, frame: pd.DataFrame) -> None:
             col_sql = ", ".join(columns)
             conn.execute(f"INSERT INTO {table} ({col_sql}) SELECT {col_sql} FROM __tiger_boundary_upload")
             conn.execute("COMMIT")
-        except Exception:
+        except Exception:  # cleanup: roll back the partial replacement, then re-raise
             conn.execute("ROLLBACK")
             raise
     finally:
         try:
             conn.unregister("__tiger_boundary_upload")
-        except Exception:
+        except Exception:  # cleanup: an unremovable temporary directory must not fail the load
             pass
 
 
@@ -429,13 +430,13 @@ def _build_route_boundary_bridge(boundary_table: str, key_col: str, bridge_table
     routes = store.query("SELECT route_id, geometry_json FROM bike_routes")
     if routes.empty:
         conn.execute(f"DELETE FROM {bridge_table}")
-        print(f"  - No bike routes; {bridge_table} cleared")
+        report(f"  - No bike routes; {bridge_table} cleared")
         return 0
 
     routes = routes[routes["geometry_json"].notna() & (routes["geometry_json"].astype(str) != "")]
     if routes.empty:
         conn.execute(f"DELETE FROM {bridge_table}")
-        print(f"  ⚠ Bike routes have no usable geometry; {bridge_table} cleared")
+        report(f"  ⚠ Bike routes have no usable geometry; {bridge_table} cleared")
         return 0
     routes_gdf = gpd.GeoDataFrame(
         {"route_id": routes["route_id"].astype(str).to_numpy()},
@@ -445,7 +446,7 @@ def _build_route_boundary_bridge(boundary_table: str, key_col: str, bridge_table
     routes_gdf = routes_gdf[routes_gdf.geometry.notna() & ~routes_gdf.geometry.is_empty].copy()
     if routes_gdf.empty:
         conn.execute(f"DELETE FROM {bridge_table}")
-        print(f"  ⚠ Bike routes have no usable geometry; {bridge_table} cleared")
+        report(f"  ⚠ Bike routes have no usable geometry; {bridge_table} cleared")
         return 0
 
     boundaries = store.query(
@@ -454,7 +455,7 @@ def _build_route_boundary_bridge(boundary_table: str, key_col: str, bridge_table
     )
     if boundaries.empty:
         conn.execute(f"DELETE FROM {bridge_table}")
-        print(f"  ⚠ No {boundary_table} geometry; {bridge_table} cleared")
+        report(f"  ⚠ No {boundary_table} geometry; {bridge_table} cleared")
         return 0
     boundaries_gdf = gpd.GeoDataFrame(
         {key_col: boundaries[key_col].astype(str).to_numpy()},
@@ -465,7 +466,7 @@ def _build_route_boundary_bridge(boundary_table: str, key_col: str, bridge_table
     boundaries_gdf = boundaries_gdf.drop_duplicates(subset=[key_col])
     if boundaries_gdf.empty:
         conn.execute(f"DELETE FROM {bridge_table}")
-        print(f"  ⚠ No usable {boundary_table} geometry; {bridge_table} cleared")
+        report(f"  ⚠ No usable {boundary_table} geometry; {bridge_table} cleared")
         return 0
 
     # Restrict the boundary frame to the routes' footprint before the spatial
@@ -475,7 +476,7 @@ def _build_route_boundary_bridge(boundary_table: str, key_col: str, bridge_table
     boundaries_gdf = boundaries_gdf.cx[min_lon - pad : max_lon + pad, min_lat - pad : max_lat + pad]
     if boundaries_gdf.empty:
         conn.execute(f"DELETE FROM {bridge_table}")
-        print(f"  ⚠ No {boundary_table} polygons intersect the bike routes; {bridge_table} cleared")
+        report(f"  ⚠ No {boundary_table} polygons intersect the bike routes; {bridge_table} cleared")
         return 0
 
     utm = routes_gdf.estimate_utm_crs() or "EPSG:32617"
@@ -499,7 +500,7 @@ def _build_route_boundary_bridge(boundary_table: str, key_col: str, bridge_table
             continue
         try:
             overlap = route_geom.intersection(boundary_geom).length
-        except Exception:
+        except Exception:  # best-effort: a row without a usable geometry adds no overlap
             continue
         if overlap > 1.0:  # ignore point/boundary touches
             overlaps.append((row.route_id, getattr(row, key_col), float(overlap)))
@@ -520,17 +521,17 @@ def _build_route_boundary_bridge(boundary_table: str, key_col: str, bridge_table
             )
             conn.unregister("__tiger_bridge")
         conn.execute("COMMIT")
-    except Exception:
+    except Exception:  # cleanup: roll back the partial bridge, then re-raise
         conn.execute("ROLLBACK")
         raise
-    print(f"  ✓ {len(out):,} route/boundary overlap(s) written to {bridge_table}")
+    report(f"  ✓ {len(out):,} route/boundary overlap(s) written to {bridge_table}")
     return len(out)
 
 
 def _load(kind: str, table: str, normalizer) -> int:
     paths = tiger_boundary_paths(kind)
     if not paths:
-        print(
+        report(
             f"No Census {kind} boundary file found.\n"
             f"  Looked under {settings.tiger_dir} and matching *{kind}* folders/files "
             f"under {settings.data_dir}.\n"
@@ -543,49 +544,49 @@ def _load(kind: str, table: str, normalizer) -> int:
         try:
             gdf = _read_boundary_frame(path)
         except Exception as exc:
-            print(f"  ⚠ Skipping {path.name}: {exc}")
+            report(f"  ⚠ Skipping {path.name}: {exc}")
             continue
         if gdf is None:
-            print(f"  ⚠ Skipping {path.name}: no usable features.")
+            report(f"  ⚠ Skipping {path.name}: no usable features.")
             continue
         frame = normalizer(gdf, _source_label(path))
         if frame.empty:
-            print(f"  ⚠ Skipping {path.name}: no rows with a valid TIGER key.")
+            report(f"  ⚠ Skipping {path.name}: no rows with a valid TIGER key.")
             continue
-        print(f"  ✓ {path.name}: {len(frame):,} row(s)")
+        report(f"  ✓ {path.name}: {len(frame):,} row(s)")
         frames.append(frame)
 
     if not frames:
-        print(f"No valid TIGER {kind} rows found; existing {table} left untouched.")
+        report(f"No valid TIGER {kind} rows found; existing {table} left untouched.")
         return 0
 
     frame = pd.concat(frames, ignore_index=True)
     key = "zcta5" if kind == "zcta" else "place_geoid"
     frame = frame.drop_duplicates(subset=[key], keep="last").reset_index(drop=True)
     _replace_table(table, frame)
-    print(f"  ✓ {len(frame):,} TIGER {kind} boundary row(s) loaded into {table}")
+    report(f"  ✓ {len(frame):,} TIGER {kind} boundary row(s) loaded into {table}")
     if kind == "zcta":
         try:
             _build_route_boundary_bridge("zcta_boundaries", "zcta5", "bike_route_zctas")
-        except Exception as exc:
-            print(f"  ⚠ ZCTA layer loaded, but route-to-ZCTA bridge was not rebuilt: {exc}")
+        except Exception as exc:  # best-effort: the boundary layer is loaded; the bridge can be rebuilt
+            report(f"  ⚠ ZCTA layer loaded, but route-to-ZCTA bridge was not rebuilt: {exc}")
         try:
             from services.loaders.transit import load_transit_route_zctas
 
             load_transit_route_zctas()
-        except Exception as exc:
-            print(f"  ⚠ ZCTA layer loaded, but transit route-to-ZCTA bridge was not rebuilt: {exc}")
+        except Exception as exc:  # best-effort: the boundary layer is loaded; the bridge can be rebuilt
+            report(f"  ⚠ ZCTA layer loaded, but transit route-to-ZCTA bridge was not rebuilt: {exc}")
     elif kind == "place":
         try:
             _build_route_boundary_bridge("place_boundaries", "place_geoid", "bike_route_places")
-        except Exception as exc:
-            print(f"  ⚠ Place layer loaded, but route-to-Place bridge was not rebuilt: {exc}")
+        except Exception as exc:  # best-effort: the boundary layer is loaded; the bridge can be rebuilt
+            report(f"  ⚠ Place layer loaded, but route-to-Place bridge was not rebuilt: {exc}")
         try:
             from services.loaders.transit import load_transit_route_places
 
             load_transit_route_places()
-        except Exception as exc:
-            print(f"  ⚠ Place layer loaded, but transit route-to-Place bridge was not rebuilt: {exc}")
+        except Exception as exc:  # best-effort: the boundary layer is loaded; the bridge can be rebuilt
+            report(f"  ⚠ Place layer loaded, but transit route-to-Place bridge was not rebuilt: {exc}")
     return len(frame)
 
 

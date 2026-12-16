@@ -21,6 +21,7 @@ from services.zillow_sources import ZhviParser, MarketHeatIndexParser
 
 
 from services.loaders.census import _build_cbsa_lookup, _match_msa_to_cbsa
+from services.progress import report
 
 __all__ = [
     "_ZILLOW_ID_COLS",
@@ -92,11 +93,11 @@ def _compute_zillow_msa_codes(df: pd.DataFrame) -> pd.Series:
 
     try:
         cbsa_df = store.query("SELECT DISTINCT cbsa_code, cbsa_title FROM cbsa_counties")
-    except Exception:
+    except Exception:  # best-effort: metro matching is skipped when the crosswalk is absent
         cbsa_df = pd.DataFrame(columns=["cbsa_code", "cbsa_title"])
 
     if cbsa_df.empty:
-        print(
+        report(
             "    Note: cbsa_counties is empty, so msa_code will be NULL for this load "
             "(metro-level fallback matching won't be available for these rows). "
             "Run `python setup_data.py --only census` first to enable it, then reload."
@@ -106,7 +107,7 @@ def _compute_zillow_msa_codes(df: pd.DataFrame) -> pd.Series:
     cbsa_lookup = _build_cbsa_lookup(cbsa_df)
     resolved = {k: _match_msa_to_cbsa(k, cbsa_lookup) for k in distinct_keys}
     n_matched = sum(1 for v in resolved.values() if v)
-    print(f"    Matched {n_matched}/{len(distinct_keys)} distinct metro name(s) to a CBSA code")
+    report(f"    Matched {n_matched}/{len(distinct_keys)} distinct metro name(s) to a CBSA code")
 
     return lookup_key.map(resolved)
 
@@ -116,7 +117,7 @@ def _finish_zillow_load(long_df: pd.DataFrame, value_col: str, table: str, label
     align columns to the DuckDB schema, drop duplicate (region, date) rows, and
     upsert in chunks."""
     if long_df.empty:
-        print(f"  No {label} data loaded.")
+        report(f"  No {label} data loaded.")
         return 0
 
     # msa_code isn't produced by the parser (services/zillow_sources.py) — it's
@@ -138,7 +139,7 @@ def _finish_zillow_load(long_df: pd.DataFrame, value_col: str, table: str, label
     out = out.drop_duplicates(subset=["region_id", "region_type", "date"], keep="last")
     dropped = before - len(out)
     if dropped:
-        print(f"  Deduplicated {dropped:,} row(s) with a repeated (region, region_type, date)")
+        report(f"  Deduplicated {dropped:,} row(s) with a repeated (region, region_type, date)")
 
     total = len(out)
     n_chunks = max(1, math.ceil(total / _ZILLOW_UPSERT_CHUNK_ROWS))
@@ -146,10 +147,10 @@ def _finish_zillow_load(long_df: pd.DataFrame, value_col: str, table: str, label
         chunk = out.iloc[i * _ZILLOW_UPSERT_CHUNK_ROWS : (i + 1) * _ZILLOW_UPSERT_CHUNK_ROWS]
         store.upsert_df(table, chunk)
         if n_chunks > 1:
-            print(f"    Upserted chunk {i + 1}/{n_chunks} ({len(chunk):,} rows)")
+            report(f"    Upserted chunk {i + 1}/{n_chunks} ({len(chunk):,} rows)")
 
     n_regions = out["region_id"].nunique()
-    print(f"  ✓ {total:,} {label} rows loaded across {n_regions:,} regions")
+    report(f"  ✓ {total:,} {label} rows loaded across {n_regions:,} regions")
     return total
 
 

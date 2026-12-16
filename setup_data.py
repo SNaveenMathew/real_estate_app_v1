@@ -20,6 +20,7 @@ Usage:
 import sys
 import time
 import argparse
+import logging
 from pathlib import Path
 
 # Ensure project root is on path
@@ -87,7 +88,7 @@ def _log_source(key: str, rows: int, source_files: list[str] | None = None) -> N
             list(source_files or []),
             "Loaded by setup_data.py",
         )
-    except Exception as exc:
+    except Exception as exc:  # best-effort: a ledger write must not fail a successful load
         print(f"  ⚠ Source ledger write failed for {key}: {exc}")
 
 
@@ -421,7 +422,7 @@ def run_all(only: str = None, resolve_tracts: bool = False, no_geocoding: bool =
         for tbl, cnt in counts.items():
             status = "✓" if cnt > 0 else "○"
             print(f"  {status} {tbl:<20} {cnt:>10,} rows")
-    except Exception as e:
+    except Exception as e:  # best-effort: a summary probe must not fail a completed load
         print(f"  Error reading summary: {e}")
 
     # ── Sold homes geocoding coverage ─────────────────────────────────────
@@ -439,7 +440,7 @@ def run_all(only: str = None, resolve_tracts: bool = False, no_geocoding: bool =
             if pending_count > 0:
                 print(f"\n  ⚠ {int(pending_count)} addresses still pending geocoding")
                 print("    → Run: python setup_data.py --only geocode")
-    except Exception:
+    except Exception:  # best-effort: a summary probe must not fail a completed load
         pass
 
     # ── Tract FIPS coverage ───────────────────────────────────────────────
@@ -451,7 +452,7 @@ def run_all(only: str = None, resolve_tracts: bool = False, no_geocoding: bool =
             print(f"\n  Redfin houses tract FIPS: {int(resolved)}/{int(total)} ({pct:.0f}%)")
             if resolved < total:
                 print("  → Run: python setup_data.py --resolve-tracts")
-    except Exception:
+    except Exception:  # best-effort: a summary probe must not fail a completed load
         pass
 
     # ── Arm's-length breakdown ────────────────────────────────────────────
@@ -469,7 +470,7 @@ def run_all(only: str = None, resolve_tracts: bool = False, no_geocoding: bool =
             print(f"\n  Arm's-length classification ({total_sold} sold records):")
             print(f"    ✓ Arm's-length:     {al_n:>6,} ({100 * al_n // max(total_sold, 1)}%)")
             print(f"    ✗ Non-arm's-length: {nal_n:>6,} ({100 * nal_n // max(total_sold, 1)}%)")
-    except Exception:
+    except Exception:  # best-effort: a summary probe must not fail a completed load
         pass
 
     # Verify the catalog's join claims against the data that was just loaded: key types, value formats, coverage
@@ -489,6 +490,9 @@ def run_all(only: str = None, resolve_tracts: bool = False, no_geocoding: bool =
 
 
 if __name__ == "__main__":
+    # Loaders report through the ``services.loaders`` logger. Message-only formatting keeps the
+    # terminal output identical to the old print stream, and stdout keeps it with the banners.
+    logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stdout)
     parser = argparse.ArgumentParser(description="Load data into DuckDB")
     parser.add_argument(
         "--only",

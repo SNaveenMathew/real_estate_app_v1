@@ -17,7 +17,11 @@ target-version = "py313"
 line-length = 120
 
 [lint]
-select = ["E4", "E7", "E9", "F"]
+select = ["E4", "E7", "E9", "F", "T20"]
+# T20 keeps application code on the logger.  These are CLI/reporting surfaces (a person reads the
+# bytes) and one streaming progress path (`end=''`) that logging cannot represent; the Data page
+# captures its stdout.  New print() calls anywhere under agents/, api/ or services/loaders/ fail.
+per-file-ignores = { "tests/**" = ["T20"], "eval/**" = ["T20"], "scripts/**" = ["T20"], "temp_data/**" = ["T20"], "run_eval.py" = ["T20"], "setup_data.py" = ["T20"], "update_eval_ground_truth.py" = ["T20"], "db/catalog_lint.py" = ["T20"], "db/duckdb_store.py" = ["T20"], "db/join_health.py" = ["T20"], "services/catalog_llm.py" = ["T20"], "services/geocoder.py" = ["T20"] }
 ignore = [
     "E401", # multiple imports on one line — db/duckdb_store.py module header
     "E402", # import not at top of file — sys.path / settings setup must run first
