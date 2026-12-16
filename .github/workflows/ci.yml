@@ -54,6 +54,11 @@ jobs:
       - name: Ruff format
         run: python -m ruff format --check .
 
+      # Broad `except Exception` must say why it is broad, or narrow its type.  The baseline
+      # shrinks as handlers get a reason; a new untagged one fails here.
+      - name: Diagnostics hygiene
+        run: python scripts/check_exception_hygiene.py
+
       # A baseline, not a conversion: mypy.ini lists the modules written with type hints.
       # Widening that list is the ratchet.
       - name: Type check (baseline)

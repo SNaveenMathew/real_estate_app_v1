@@ -426,7 +426,7 @@ def classify_error(exc: BaseException) -> str:
             return MODEL_UNAVAILABLE
         if isinstance(exc, llm_resilience.TurnCancelled):
             return LIMIT_EXCEEDED
-    except Exception:
+    except ImportError:
         pass
     name = type(exc).__name__
     text = f"{name}: {exc}".lower()

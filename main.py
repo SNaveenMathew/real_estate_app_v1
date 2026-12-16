@@ -62,7 +62,7 @@ async def lifespan(app: FastAPI):
         purged = session_memory.purge()
         if purged:
             logger.info("session memory: removed %s turn(s) older than the retention window", purged)
-    except Exception:
+    except Exception:  # startup: retention must never block the app from starting
         logger.debug("session memory retention skipped", exc_info=True)
     try:
         # An existing database can hold commute rows for a work location that is no
@@ -72,7 +72,7 @@ async def lifespan(app: FastAPI):
         pruned = commute.prune_stale_rows()
         if pruned:
             logger.info("commute: removed %s estimate(s) from a previous work location", pruned)
-    except Exception:
+    except Exception:  # startup: stale-row cleanup must never block the app from starting
         logger.debug("commute stale-row cleanup skipped", exc_info=True)
     try:
         from services import preferences
@@ -86,7 +86,7 @@ async def lifespan(app: FastAPI):
         rebuilt = preferences.rebuild()
         if rebuilt.get("preferences"):
             logger.info("user preferences: %s reviewable preference(s) at startup", rebuilt["preferences"])
-    except Exception:
+    except Exception:  # startup: preference retention must never block the app from starting
         logger.debug("preference signal retention skipped", exc_info=True)
     try:
         yield
