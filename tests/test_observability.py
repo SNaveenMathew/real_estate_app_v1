@@ -113,6 +113,17 @@ def test_usage_ledger_records_live_cache_and_cost(monkeypatch):
     assert snap["reasoning_tokens"] == 100
     assert snap["total_tokens"] == 1500
     assert abs(snap["estimated_cost_usd"] - 0.002) < 1e-6
+    assert snap["cost_basis"] == "configured_rates"
+
+
+def test_a_zero_cost_total_is_labelled_local_inference(monkeypatch):
+    monkeypatch.setattr(observability.settings, "llm_prompt_cost_per_1m_usd", 0.0)
+    monkeypatch.setattr(observability.settings, "llm_completion_cost_per_1m_usd", 0.0)
+    with observability.usage_scope():
+        observability.record_llm_call(role="response", prompt_tokens=1000, completion_tokens=500)
+        snap = observability.current_usage_snapshot()
+    assert snap["estimated_cost_usd"] == 0.0
+    assert snap["cost_basis"] == "local_inference"
 
 
 def test_house_chat_early_guardrail_honors_include_metadata(fresh_db):

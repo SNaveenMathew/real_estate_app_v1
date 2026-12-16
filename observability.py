@@ -197,6 +197,7 @@ class UsageLedger:
                 "total_tokens": self.total_tokens,
                 "llm_latency_seconds": round(self.llm_latency_seconds, 4),
                 "estimated_cost_usd": round(self.estimated_cost_usd, 6),
+                "cost_basis": cost_basis(),
                 "by_role": {
                     role: {
                         **stats,
@@ -243,6 +244,17 @@ def _estimate_call_cost_usd(prompt_tokens: int, completion_tokens: int) -> float
     p_rate = float(getattr(settings, "llm_prompt_cost_per_1m_usd", 0.0) or 0.0)
     c_rate = float(getattr(settings, "llm_completion_cost_per_1m_usd", 0.0) or 0.0)
     return (prompt_tokens * p_rate + completion_tokens * c_rate) / 1_000_000.0
+
+
+def cost_basis() -> str:
+    """``local_inference`` when no rate is configured, else ``configured_rates``.
+
+    A zero-cost total from a local model is not a price; it means the cost model has no hosted rate. Reports and
+    turn metadata carry this label so a $0.00 column cannot be read as a measured inference cost.
+    """
+    p_rate = float(getattr(settings, "llm_prompt_cost_per_1m_usd", 0.0) or 0.0)
+    c_rate = float(getattr(settings, "llm_completion_cost_per_1m_usd", 0.0) or 0.0)
+    return "configured_rates" if (p_rate or c_rate) else "local_inference"
 
 
 def record_llm_call(

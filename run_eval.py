@@ -35,7 +35,7 @@ from config import settings
 from eval.fixtures import build_fixture, fixture_content_fingerprint
 from eval.golden_set import GOLDEN_SET, GoldenExample, get_example
 from eval.holistic_set import get_case as get_holistic_case, suite_summary
-from eval.scoring import ScoreResult, score_structured
+from eval.scoring import ScoreResult, answer_quality, score_structured, summarize_pass_quality
 from eval.judge import LLMJudge, MockJudge
 from eval.trace_metrics import aggregate_trace_metrics, analyze_trace_file, evaluate_path, summarize_paths
 
@@ -462,6 +462,8 @@ def _clear_caches() -> None:
 
 
 def _aggregate_token_usage(items: list[dict]) -> dict:
+    prompt_rate = float(getattr(settings, "llm_prompt_cost_per_1m_usd", 0.0) or 0.0)
+    completion_rate = float(getattr(settings, "llm_completion_cost_per_1m_usd", 0.0) or 0.0)
     totals = {
         "llm_calls": 0,
         "cache_hits": 0,
@@ -471,6 +473,11 @@ def _aggregate_token_usage(items: list[dict]) -> dict:
         "total_tokens": 0,
         "llm_latency_seconds": 0.0,
         "estimated_cost_usd": 0.0,
+        # A $0.00 total is not a measurement of free inference: it means no hosted rate is configured. The report
+        # says which one it is, so the cost column cannot be read as a price.
+        "cost_basis": "configured_rates" if (prompt_rate or completion_rate) else "local_inference",
+        "prompt_rate_per_1m_usd": prompt_rate,
+        "completion_rate_per_1m_usd": completion_rate,
     }
     for item in items:
         usage = item.get("token_usage") or {}
@@ -978,10 +985,12 @@ def main():
                 ex.id: {
                     "trials": [r.verdict for r in trial_records.get(ex.id, [])],
                     "pass_at_1": any(r.verdict == "PASS" for r in trial_records.get(ex.id, [])),
-                    "pass_all_k": all(r.verdict == "PASS" for r in trial_records.get(ex.id, [])),
+                    "pass_all_k": bool(trial_records.get(ex.id))
+                    and all(r.verdict == "PASS" for r in trial_records[ex.id]),
                 }
                 for ex in examples
             },
+            "per_tag": _multi_trial_tags(examples, trial_records),
         }
 
     _write_manifest(run_dir, meta, generations, results if args.phase == "all" else None)
@@ -1006,6 +1015,64 @@ def main():
         sys.exit(2)
 
 
+def _multi_trial_tags(examples: list[GoldenExample], trial_records: dict[str, list[ScoreResult]]) -> dict:
+    """pass^k and pass@1 over every case that carries a tag. Tags overlap; rows are not disjoint."""
+    tags: dict[str, list[str]] = {}
+    for ex in examples:
+        for tag in ex.tags:
+            tags.setdefault(tag, []).append(ex.id)
+    rows = {}
+    for tag, ids in sorted(tags.items()):
+        trials = [r.verdict for ex_id in ids for r in trial_records.get(ex_id, [])]
+        rows[tag] = {
+            "cases": len(ids),
+            "pass_all_k": sum(
+                1
+                for ex_id in ids
+                if trial_records.get(ex_id) and all(r.verdict == "PASS" for r in trial_records[ex_id])
+            ),
+            "pass_at_1": sum(1 for ex_id in ids if any(r.verdict == "PASS" for r in trial_records.get(ex_id, []))),
+            "trial_passes": sum(1 for v in trials if v == "PASS"),
+            "trial_total": len(trials),
+        }
+    return rows
+
+
+def _report_row(ex: GoldenExample, r: ScoreResult) -> dict:
+    """One report row, shared by the JSON/Markdown writer and the console summary."""
+    return {
+        "id": ex.id,
+        "agent": ex.agent,
+        "tags": list(ex.tags),
+        "answer_type": ex.answer_type,
+        "evaluator": r.extra.get("evaluator"),
+        "capability": r.extra.get("capability"),
+        "behaviors": r.extra.get("behaviors") or [],
+        "question": ex.question,
+        "verdict": r.verdict,
+        "method": r.method,
+        "reason": r.reason,
+        "reply": r.reply,
+        "traceback": r.extra.get("traceback"),
+        "trace_id": r.extra.get("trace_id"),
+        "trace_url": r.extra.get("trace_url"),
+        "trace_file": r.extra.get("trace_file"),
+        "trace_sha256": r.extra.get("trace_sha256"),
+        "trace_export_error": r.extra.get("trace_export_error"),
+        "clarification_rounds": r.extra.get("clarification_rounds", 0),
+        "assisted": r.extra.get("assisted", False),
+        "asked": r.extra.get("asked", 0),
+        "answer_status": r.extra.get("answer_status"),
+        "answer_quality": answer_quality(r.verdict, r.extra.get("answer_status"), r.reply),
+        "judge_votes": r.extra.get("judge_votes"),
+        "judge_agreement": r.extra.get("judge_agreement"),
+        "latency_s": r.extra.get("latency_s", 0.0),
+        "token_usage": r.extra.get("token_usage") or {},
+        "trace_metrics": r.extra.get("trace_metrics"),
+        "path": r.extra.get("path"),
+    }
+
+
 def _print_summary(results: list[tuple[GoldenExample, ScoreResult]], *, multi_trial: dict | None = None):
     n = len(results)
     passed = sum(1 for _, r in results if r.verdict == "PASS")
@@ -1021,6 +1088,10 @@ def _print_summary(results: list[tuple[GoldenExample, ScoreResult]], *, multi_tr
         pk = multi_trial["pass_all_k"]
         print(f"  pass@1 (≥1/{K} trials passed): {p1}/{n} ({multi_trial['pass_at_1_rate']:.1%})")
         print(f"  pass^{K} (all {K} trials passed): {pk}/{n} ({multi_trial['pass_all_k_rate']:.1%})")
+        for tag, row in (multi_trial.get("per_tag") or {}).items():
+            print(
+                f"    {tag:<12s} pass^{K} {row['pass_all_k']}/{row['cases']} · pass@1 {row['pass_at_1']}/{row['cases']}"
+            )
 
     assisted = [r for _, r in results if r.extra.get("assisted")]
     if assisted:
@@ -1033,6 +1104,10 @@ def _print_summary(results: list[tuple[GoldenExample, ScoreResult]], *, multi_tr
         if subset:
             p = sum(1 for _, r in subset if r.verdict == "PASS")
             print(f"  {label}: {p}/{len(subset)}")
+
+    quality = summarize_pass_quality([_report_row(ex, r) for ex, r in results])
+    if quality["pass_total"]:
+        print(f"  PASS quality: {quality['pass_clean']} clean, {quality['pass_degraded']} degraded")
 
     by_tag: dict[str, list[int]] = {}
     for ex, r in results:
@@ -1081,43 +1156,24 @@ def _write_report(
 
     trace_summary = aggregate_trace_metrics([r.extra.get("trace_metrics") for _, r in results])
     path_summary = summarize_paths([r.extra.get("path") for _, r in results])
+    result_rows = [_report_row(ex, r) for ex, r in results]
+    quality_summary = summarize_pass_quality(result_rows)
+    judged_rows = [row for row in result_rows if str(row.get("method") or "").startswith("llm_judge")]
+    judge_consistency = {
+        "judged": len(judged_rows),
+        "agreed": sum(1 for row in judged_rows if row.get("judge_agreement") is True),
+        "split_ids": [row["id"] for row in judged_rows if row.get("judge_agreement") is False],
+        "samples": meta.get("judge_samples"),
+    }
     payload = {
         "timestamp": ts,
         "mock": mock,
         **meta,
         "trace_metrics": trace_summary,
         "path_metrics": path_summary,
-        "results": [
-            {
-                "id": ex.id,
-                "agent": ex.agent,
-                "tags": list(ex.tags),
-                "answer_type": ex.answer_type,
-                "evaluator": r.extra.get("evaluator"),
-                "capability": r.extra.get("capability"),
-                "behaviors": r.extra.get("behaviors") or [],
-                "question": ex.question,
-                "verdict": r.verdict,
-                "method": r.method,
-                "reason": r.reason,
-                "reply": r.reply,
-                "traceback": r.extra.get("traceback"),
-                "trace_id": r.extra.get("trace_id"),
-                "trace_url": r.extra.get("trace_url"),
-                "trace_file": r.extra.get("trace_file"),
-                "trace_sha256": r.extra.get("trace_sha256"),
-                "trace_export_error": r.extra.get("trace_export_error"),
-                "clarification_rounds": r.extra.get("clarification_rounds", 0),
-                "assisted": r.extra.get("assisted", False),
-                "asked": r.extra.get("asked", 0),
-                "answer_status": r.extra.get("answer_status"),
-                "latency_s": r.extra.get("latency_s", 0.0),
-                "token_usage": r.extra.get("token_usage") or {},
-                "trace_metrics": r.extra.get("trace_metrics"),
-                "path": r.extra.get("path"),
-            }
-            for ex, r in results
-        ],
+        "pass_quality": quality_summary,
+        "judge_consistency": judge_consistency,
+        "results": result_rows,
     }
     payload_text = json.dumps(payload, indent=2)
     json_path.write_text(payload_text, encoding="utf-8")
@@ -1128,6 +1184,11 @@ def _write_report(
     if mock:
         lines.append("**MOCK RUN — smoke-test only, not a real evaluation.**\n")
     lines.append(f"**{passed}/{n} passed**\n")
+    if quality_summary["pass_total"]:
+        lines.append(
+            f"**PASS quality:** {quality_summary['pass_clean']} clean / "
+            f"{quality_summary['pass_degraded']} degraded ({quality_summary['pass_total']} PASS)\n"
+        )
     lines.append("## Run")
     lines.append(f"- **command:** `{meta.get('command', '')}`")
     lines.append(f"- **agent model:** `{meta.get('agent_model')}` · **judge model:** `{meta.get('judge_model')}`")
@@ -1150,7 +1211,30 @@ def _write_report(
             f"pass@1 = {p1}/{n_ex} ({mt['pass_at_1_rate']:.1%}) · "
             f"pass^{K} = {pk}/{n_ex} ({mt['pass_all_k_rate']:.1%})"
         )
+        for tag, row in (mt.get("per_tag") or {}).items():
+            lines.append(
+                f"- **tag `{tag}`:** pass^{K} {row['pass_all_k']}/{row['cases']} · "
+                f"pass@1 {row['pass_at_1']}/{row['cases']} · trials {row['trial_passes']}/{row['trial_total']}"
+            )
     lines.append(f"- **ids:** {', '.join(meta.get('ids') or [])}")
+    if judge_consistency["judged"]:
+        lines.append(
+            f"- **judge consistency:** {judge_consistency['agreed']}/{judge_consistency['judged']} agree "
+            f"across {judge_consistency['samples']} sample(s)"
+        )
+        if judge_consistency["split_ids"]:
+            lines.append(f"- **judge split verdicts (INCONCLUSIVE):** {', '.join(judge_consistency['split_ids'])}")
+    usage = meta.get("token_usage_totals") or {}
+    if usage.get("cost_basis") == "local_inference":
+        lines.append("- **cost:** local inference only; $0.00 because no hosted model rate is configured")
+    elif usage.get("cost_basis"):
+        lines.append(
+            "- **cost:** estimated from configured rates "
+            f"(${usage.get('prompt_rate_per_1m_usd', 0.0)}/1M prompt, "
+            f"${usage.get('completion_rate_per_1m_usd', 0.0)}/1M completion)"
+        )
+    if quality_summary["degraded_ids"]:
+        lines.append(f"- **degraded PASS ids:** {', '.join(quality_summary['degraded_ids'])}")
     holistic = meta.get("holistic_suite") or {}
     if holistic:
         evaluator_mix = ", ".join(f"{k}={v}" for k, v in (holistic.get("evaluators") or {}).items())
