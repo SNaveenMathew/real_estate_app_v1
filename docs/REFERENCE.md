@@ -137,7 +137,7 @@ Every field of `config.Settings` with its default and the comment that documents
 | `llama_server_base_url` | `'http://127.0.0.1:8080/v1'` |  |
 | `llama_server_model` | `'DuoNeural/Gemma-4-26B-A4B-it-GGUF:Q3_K_M'` | options: DuoNeural/Gemma-4-26B-A4B-it-GGUF:Q3_K_M, unsloth/Qwen3.8-27B-GGUF:UD-Q3_K_XL, glm-4.7-flash, llama3.2, mistral, etc. |
 | `agent_max_tokens` | `2048` | ReAct agent turn: reasoning + tool call + final answer |
-| `code_agent_max_tokens` | `1500` | SQL Code Agent: raised from 700 — see "Round 2" above |
+| `code_agent_max_tokens` | `3000` | SQL Code Agent: raised from 700, then 1500 — see "Round 2" above |
 | `llm_request_timeout` | `120.0` | seconds, per HTTP request to llama-server |
 | `phoenix_batch_export` | `True` |  |
 | `llm_max_retries` | `1` |  |
@@ -242,6 +242,7 @@ Every field of `config.Settings` with its default and the comment that documents
 | `judge_max_tokens` | `256` |  |
 | `judge_timeout_s` | `60.0` |  |
 | `judge_prompt_max_chars` | `12000` |  |
+| `judge_samples` | `1` |  |
 | `llm_prompt_cost_per_1m_usd` | `0.0` |  |
 | `llm_completion_cost_per_1m_usd` | `0.0` |  |
 | `eval_fixture_duckdb_path` | `BASE_DIR / 'eval' / 'fixture_data' / 'eval_fixture.duckdb'` |  |

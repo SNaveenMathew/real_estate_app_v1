@@ -98,6 +98,11 @@ Every chat turn (`run_general_chat` and `run_house_chat`) passes through
 - **Prompt Injection & Jailbreak Defense**: Detects adversarial injection patterns
   ("ignore all previous instructions", "DAN mode", system prompt extraction,
   unauthorized execution commands).
+- **Caller-supplied SQL refusal** (`UserSQLGuardrail`): a statement the user pastes
+  (`SELECT ... FROM ...`, a CTE, `information_schema`, `sqlite_master`, or an explicit
+  "run this SQL") is refused before planning with `raw_sql_supplied`. The reply says the
+  app runs only statements built from the approved data model and offers supported
+  questions. A normal question that contains the word SQL is not matched.
 - **Sanitization & Length Bounds**: Strips null bytes and caps max input characters
   (`MAX_INPUT_CHARS = 25000`).
 - **Short-Circuit Protection**: If flagged as an injection attempt, the turn
@@ -285,7 +290,7 @@ Two catalog-level design notes worth knowing:
 
 `agents/tools.py::generate_sql(request, plan, focused)`. One `ChatOpenAI`
 call at `temperature=0.0` against `llama-server`, capped at
-`settings.code_agent_max_tokens` (currently 1500). The cap exists for a
+`settings.code_agent_max_tokens` (currently 3000; 19 of 301 pass^k calls hit the old 1500 cap and returned empty SQL). The cap exists for a
 specific, documented reason (`get_code_agent`'s own comment): without one, a
 call that doesn't hit a recognized stop token keeps decoding instead of
 returning — this actually happened once, running to 24k+ tokens and ~5.5
@@ -521,33 +526,39 @@ and Pydantic:
      unauthorized system overrides.
    - Microsecond latency ($\sim 22\ \mu\text{s}$).
 
-2. **Code Agent Guardrail (`CodeAgentGuardrail`)**:
+2. **Caller SQL Guardrail (`UserSQLGuardrail`)**:
+   - Runs after the input guard on both chat entrypoints. A supplied statement gets a typed
+     `raw_sql_supplied` refusal before any model, planner or SQL call.
+   - Detection needs a statement shape (a `SELECT ... FROM` pair, a CTE, a system catalog
+     name, or an explicit "run this SQL"), so a data question that merely mentions SQL passes.
+
+3. **Code Agent Guardrail (`CodeAgentGuardrail`)**:
    - Outlines schema / AST parser enforcing approved-function call constraints.
    - Prevents code generation containing `import`, control loops, or attribute
      access.
    - Microsecond latency ($\sim 15\ \mu\text{s}$).
 
-3. **SQL Guardrail (`CodeAgentGuardrail::validate_sql`)**:
+4. **SQL Guardrail (`CodeAgentGuardrail::validate_sql`)**:
    - Restricts all generated SQL queries to read-only `SELECT` or `WITH` queries.
    - Blocks destructive or modifying operations (`DROP`, `DELETE`, `UPDATE`,
      `INSERT`, `ATTACH`, `LOAD`, etc.).
    - Microsecond latency ($\sim 17\ \mu\text{s}$).
 
-4. **Output Grounding Guardrail (`OutputGroundingGuardrail`)**:
+5. **Output Grounding Guardrail (`OutputGroundingGuardrail`)**:
    - Enforces valid real estate metric boundaries (Walk Score, Bike Score,
      Transit Score in $[0, 100]$).
    - Replaces fabricated missing score claims with explicit "unavailable in data"
      disclaimers.
    - Microsecond latency ($\sim 9\ \mu\text{s}$).
 
-5. **Scope Policy Guardrail (`ScopePolicyGuardrail`)**:
+6. **Scope Policy Guardrail (`ScopePolicyGuardrail`)**:
    - Rejects scope-widening requests (bulk table dumps, SQL injection bypasses,
      out-of-domain general-knowledge questions) with a typed `SCOPE_REFUSED`
      status and a mandatory clarifying question — never executes a table-wide
      fallback.
    - Deterministic: no model call required.
 
-6. **Structured Generation via `OutlinesStructuredClient`** (HTTP-compatible):
+7. **Structured Generation via `OutlinesStructuredClient`** (HTTP-compatible):
    - `OutlinesStructuredClient` wraps `outlines.from_openai` (`OpenAITypeAdapter`) +
      `outlines.Generator` with `outlines.types.JsonSchema(inline_json_schema(schema))`
      for constrained JSON output over any OpenAI-compatible HTTP endpoint (e.g.
@@ -570,7 +581,7 @@ and Pydantic:
      - `agents/house_agent.py::HouseActionIR` — structured approved-action IR for
        the House Chat agent (aligned to all 8 House tool names).
 
-7. **5-Gate Response Validator (`agents/response_validator.py`)**:
+8. **5-Gate Response Validator (`agents/response_validator.py`)**:
    - After every LLM-generated reply, deterministically checks (in order):
      1. Conflict / non-answer / 0-row short-circuit.
      2. Table-reference and excluded-outlier consistency.
@@ -1185,7 +1196,16 @@ When a request cannot be answered, the result is `NOT_ANSWERED[<code>]: <message
 | `topic_unavailable` | a `gap` topic; nothing may be estimated | no |
 | `data_unavailable` | needed data is missing or too incomplete in the database | no |
 | `ungrounded_entity` | the reply named a place or property address the tool result did not contain | no |
+| `grounded_fallback` | the validator rebuilt a correct answer from the returned rows (a degraded success) | no |
 | `limit_exceeded` | larger than one call supports | no |
+| `raw_sql_supplied` | the caller supplied a SQL statement; only app-built read-only SQL runs | no |
+| `scope_refused` | a request tried to drop a required scope filter; the reply asks which geography | no |
+
+A grounded fallback is not a failure: the reply carries the rebuilt answer and no `NOT_ANSWERED` marker, and the
+validator returns its code through `status_out` so the turn metadata says `grounded_fallback`. `not_answered()` rejects
+that code, and `outcome()` marks it `ok: true, degraded: true`, so consumers such as preference capture keep the turn.
+The eval report counts those PASS answers separately from clean PASS answers in `pass_quality` (see `eval/scoring.py`);
+replies from runs before the typed code are classified by the shared marker in `DEGRADED_REPLY_MARKERS`.
 
 Consumers: the orchestrator's `step_failed` retries only retryable codes (§3.1); `response_validator` never counts a
 status as data (whatever digits its explanation holds), and when the reply then presents a table or a pile of numbers it
@@ -1246,7 +1266,36 @@ metro areas:
    than accepting the diff. `--update --groups <group>` records an intended change.
 6. `python -m pytest tests/test_catalog_contract.py tests/test_plan_battery.py tests/test_planner_hot_path.py`.
 
-### 11.9 Known boundaries and sharp edges
+### 11.9 Diagnostics: types, broad handlers, loader output
+
+Three ratchets keep the code readable as it grows; each fails a new violation and each baseline only shrinks.
+
+- **Types.** `mypy.ini` lists the modules written with type hints. It is not a whole-codebase check; it is the set of
+  files a change may rely on. Add one dependency-free module per change and leave it in the list. The current set
+  includes the decision path (`agents/answer_status.py`, `agents/query_planner.py`, `db/transforms.py`) and the loader
+  log (`services/progress.py`).
+- **Broad handlers.** `scripts/check_exception_hygiene.py` requires every `except Exception` / `except BaseException`
+  to say why it is broad, or to narrow its type:
+
+  ```python
+  except Exception:  # best-effort: tracing must never fail a turn
+  ```
+
+  Accepted tags are `best-effort`, `optional`, `startup`, `cleanup` and `fallback`. Pre-existing handlers live in
+  `tests/golden/exception_hygiene_baseline.json`; new untagged handlers fail CI, and a fixed handler must leave the
+  baseline (`--update` removes it, and refuses to add a handler the baseline did not list unless `--force` is given).
+  Startup guards stay broad on purpose: `main.py`'s retention jobs must never stop the app, and their tags say
+  `startup: ...`.
+- **Output.** Application code writes through `logging`, not `print` (Ruff `T20`). Loaders use
+  `services.progress.report`, which keeps the level implied by the line's own `⚠` / `Error` prefix;
+  `setup_data.py` configures message-only INFO output so the terminal reads as before, and
+  `services.data_sources._capture` attaches a per-thread handler for loader lines. The geocoder's partial-line
+  stdout stream still uses a redirect, so that one path is not concurrency-safe; a CLI or a streaming helper
+  (`services/geocoder.py` writes partial lines with `end=''`) is the documented exception in `ruff.toml`.
+
+CI runs the hygiene gate beside Ruff, the mypy baseline, catalog lint, the plan battery and pytest.
+
+### 11.10 Known boundaries and sharp edges
 
 - **Metro scope unless a Place boundary is asked for.** A city name resolves to the metro/micropolitan area that contains it;
   metro figures describe the whole metro area, and the answer says so. Census Place city-limit polygons are available in
