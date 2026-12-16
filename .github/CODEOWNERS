@@ -1,0 +1,3 @@
+# Single owner. If a second maintainer joins, add them here and enable the
+# branch protection rule described in SECURITY.md.
+* @SNaveenMathew
