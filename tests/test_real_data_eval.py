@@ -59,7 +59,7 @@ def test_every_ground_truth_query_runs_on_the_live_database():
         for case in real_data.CASES:
             value = real_data.ground_truth(case, conn=conn)
             assert value == value, case.id  # not NaN
-            assert value >= 0, case.id
+            assert value > 0, f"{case.id}: expected a positive value, got {value}"
     finally:
         conn.close()
 
