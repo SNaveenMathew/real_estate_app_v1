@@ -32,7 +32,7 @@ for _stream in (sys.stdout, sys.stderr):
         _stream.reconfigure(encoding="utf-8", errors="replace")
 
 from config import settings
-from eval.fixtures import build_fixture
+from eval.fixtures import build_fixture, fixture_content_fingerprint
 from eval.golden_set import GOLDEN_SET, GoldenExample, get_example
 from eval.holistic_set import get_case as get_holistic_case, suite_summary
 from eval.scoring import ScoreResult, score_structured
@@ -51,6 +51,37 @@ def _git_sha() -> str:
         return out.strip() or "unknown"
     except Exception:
         return "unknown"
+
+
+def _worktree_state() -> dict:
+    """HEAD alone cannot identify an uncommitted tree. Hash the runtime code paths so runs can prove they match.
+
+    Documentation and report edits do not change an answer, so they are excluded; an edit under ``agents``, ``db``,
+    ``services``, ``eval`` or a runtime module does change the digest.
+    """
+    paths = [
+        "agents",
+        "db",
+        "services",
+        "eval",
+        "scripts",
+        "config.py",
+        "main.py",
+        "observability.py",
+        "run_eval.py",
+        "requirements.txt",
+        "uv.lock",
+    ]
+    try:
+        root = str(Path(__file__).parent)
+        diff = subprocess.check_output(["git", "diff", "HEAD", "--", *paths], cwd=root, stderr=subprocess.DEVNULL)
+        status = subprocess.check_output(
+            ["git", "status", "--porcelain", "--", *paths], cwd=root, stderr=subprocess.DEVNULL
+        )
+        digest = hashlib.sha256(diff + b"\n" + status).hexdigest()
+        return {"worktree_sha256": digest, "dirty": bool(status.strip())}
+    except Exception:  # best-effort: a missing git binary must not stop an evaluation
+        return {"worktree_sha256": "unknown", "dirty": None}
 
 
 def _sha256_file(path: Path | None) -> str | None:
@@ -493,6 +524,12 @@ def _write_manifest(
         "judge_independent": meta.get("judge_independent"),
         "fixture_path": meta.get("fixture_path"),
         "fixture_sha256": meta.get("fixture_sha256"),
+        "fixture_content_sha256": meta.get("fixture_content_sha256"),
+        "worktree_sha256": meta.get("worktree_sha256"),
+        "dirty": meta.get("dirty"),
+        "judge_samples": meta.get("judge_samples"),
+        "mock": bool(meta.get("mock", False)),
+        "repeat": meta.get("repeat", 1),
         "complete_coverage": meta.get("complete_coverage"),
         "holistic_suite": meta.get("holistic_suite"),
         "token_usage_totals": _aggregate_token_usage(generations),
@@ -506,11 +543,55 @@ def _write_manifest(
 
 
 def _write_generations(run_dir: Path, generations: list[dict]) -> Path:
+    """Write generations atomically, so a killed process cannot leave a truncated file behind."""
     run_dir.mkdir(parents=True, exist_ok=True)
     path = run_dir / "generations.jsonl"
     lines = [json.dumps(g, ensure_ascii=False, default=str) for g in generations]
-    path.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+    tmp = path.with_suffix(".jsonl.tmp")
+    tmp.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+    tmp.replace(path)
     return path
+
+
+def _resume_identity(meta: dict) -> dict:
+    """The facts that must match before an earlier generation file can be reused."""
+    return {
+        "agent_model": meta.get("agent_model"),
+        "judge_samples": meta.get("judge_samples"),
+        "fixture_content_sha256": meta.get("fixture_content_sha256"),
+        "worktree_sha256": meta.get("worktree_sha256"),
+        "mock": meta.get("mock"),
+    }
+
+
+def _load_resumable_generations(run_dir: Path, meta: dict, examples: list[GoldenExample], repeat: int) -> list[dict]:
+    """Generations from an interrupted run of the SAME tree and fixture that may be reused.
+
+    A killed long run used to lose every completed case.  Each generation is now written to
+    ``generations.jsonl`` as soon as its trace exists, so a restart can skip the cases already done.
+    Reuse is refused when the model, judge sample count, fixture, tree or mock mode changed, and a
+    case that recorded a generation error is retried rather than reused.
+    """
+    if repeat > 1:
+        return []
+    gen_path = run_dir / "generations.jsonl"
+    manifest_path = run_dir / "manifest.json"
+    if not gen_path.exists() or not manifest_path.exists():
+        return []
+    try:
+        prior = json.loads(manifest_path.read_text(encoding="utf-8"))
+        previous = [json.loads(line) for line in gen_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    except (OSError, json.JSONDecodeError):
+        return []
+    if _resume_identity(prior) != _resume_identity(meta):
+        print(
+            "warning: previous generations in this run directory do not match this tree/fixture/model; not reusing them."
+        )
+        return []
+    wanted = {ex.id for ex in examples}
+    reusable = [g for g in previous if g.get("id") in wanted and not g.get("error")]
+    done = {g["id"] for g in reusable}
+    return [g for g in previous if g.get("id") in done]
 
 
 def _load_generations(run_dir: Path) -> tuple[list[dict], dict]:
@@ -665,6 +746,9 @@ def main():
             "run_dir": str(run_dir),
             "phase": "judge",
             "git_sha": prior_manifest.get("git_sha") or _git_sha(),
+            "worktree_sha256": prior_manifest.get("worktree_sha256"),
+            "dirty": prior_manifest.get("dirty"),
+            "judge_samples": int(getattr(settings, "judge_samples", 1) or 1),
             "timestamp": ts,
             "ids": [e.id for e in examples],
             "count": len(examples),
@@ -677,6 +761,7 @@ def main():
             "judge_independent": (not args.mock) and judge_model != agent_model,
             "fixture_path": prior_manifest.get("fixture_path"),
             "fixture_sha256": prior_manifest.get("fixture_sha256"),
+            "fixture_content_sha256": prior_manifest.get("fixture_content_sha256"),
             "token_usage_totals": _aggregate_token_usage(generations),
             "holistic_suite": suite_summary(),
             "mock": args.mock,
@@ -710,6 +795,7 @@ def main():
         build_fixture(settings.eval_fixture_duckdb_path)
     settings.duckdb_path = settings.eval_fixture_duckdb_path
     fixture_sha = _sha256_file(settings.eval_fixture_duckdb_path)
+    fixture_content_sha = fixture_content_fingerprint(settings.eval_fixture_duckdb_path)["sha256"]
     if args.clear_cache:
         _clear_caches()
 
@@ -742,6 +828,8 @@ def main():
         "run_dir": str(run_dir),
         "phase": args.phase,
         "git_sha": _git_sha(),
+        **_worktree_state(),
+        "judge_samples": int(getattr(settings, "judge_samples", 1) or 1),
         "timestamp": ts,
         "ids": [e.id for e in examples],
         "count": len(examples),
@@ -754,6 +842,7 @@ def main():
         "judge_independent": bool(judge_model and not args.mock and judge_model != settings.llama_server_model),
         "fixture_path": str(settings.eval_fixture_duckdb_path),
         "fixture_sha256": fixture_sha,
+        "fixture_content_sha256": fixture_content_sha,
         "holistic_suite": suite_summary(),
         "mock": args.mock,
         "repeat": args.repeat,
@@ -772,9 +861,13 @@ def main():
             file=sys.stderr,
         )
 
-    generations: list[dict] = []
     results = []
     repeat = max(1, args.repeat)
+    resumed = {g["id"]: g for g in _load_resumable_generations(run_dir, meta, examples, repeat)}
+    if resumed:
+        print(f"Reusing {len(resumed)} generation(s) already captured in {run_dir}; only the rest will run.")
+    example_order = {ex.id: i for i, ex in enumerate(examples)}
+    generations: list[dict] = sorted(resumed.values(), key=lambda g: example_order[g["id"]])
     trial_label = f" x{repeat} trials" if repeat > 1 else ""
     print(
         f"\nRunning {len(examples)} example(s) [phase={args.phase}]{' [MOCK]' if args.mock else ''}{trial_label}...\n"
@@ -800,10 +893,15 @@ def main():
                 _cache_patch = None
 
             t0 = time.time()
-            gen = generate_example(ex, args.mock, traces_dir=None if args.mock else traces_dir)
-            if repeat > 1:
-                gen = {**gen, "trial": trial_idx}
-            generations.append(gen)
+            gen = resumed.get(ex.id)
+            reused = gen is not None
+            if gen is None:
+                gen = generate_example(ex, args.mock, traces_dir=None if args.mock else traces_dir)
+                if repeat > 1:
+                    gen = {**gen, "trial": trial_idx}
+                generations.append(gen)
+                generations.sort(key=lambda g: example_order[g["id"]])
+                _write_generations(run_dir, generations)  # checkpoint: a later restart skips this case
 
             if repeat > 1 and _cache_patch is not None:
                 try:
@@ -814,7 +912,8 @@ def main():
             if args.phase == "generate":
                 status_icon = "!" if gen.get("error") else "\u2713"
                 trial_suffix = f" [trial {trial_idx + 1}/{repeat}]" if repeat > 1 else ""
-                print(f"  [{status_icon}] {ex.id:<42s} GENERATED ({gen.get('latency_s', 0.0):.1f}s){trial_suffix}")
+                label = "REUSED" if reused else "GENERATED"
+                print(f"  [{status_icon}] {ex.id:<42s} {label} ({gen.get('latency_s', 0.0):.1f}s){trial_suffix}")
                 if gen.get("error"):
                     print(f"        {gen['error']}")
             else:

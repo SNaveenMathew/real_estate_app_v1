@@ -38,10 +38,48 @@ Design choices worth knowing about when reading the golden set:
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 
+import duckdb
+
 import db.duckdb_store as store
+
+# Data tables only: prompt/SQL caches and app metadata change at every checkpoint even when the
+# fixture questions do not, so they are excluded from the content fingerprint.
+_FINGERPRINT_EXCLUDE_PREFIXES = ("cache_", "catalog_", "user_")
+_FINGERPRINT_EXCLUDE_EXACT = {"app_settings", "geocode_cache", "chat_session_turns", "data_source_log", "users"}
+
+
+def _fingerprint_excluded(name: str) -> bool:
+    low = name.lower()
+    return low in _FINGERPRINT_EXCLUDE_EXACT or low.startswith(_FINGERPRINT_EXCLUDE_PREFIXES)
+
+
+def fixture_content_fingerprint(db_path: Path) -> dict:
+    """Hash the fixture's data tables only, so DuckDB checkpoints do not change run identity.
+
+    Returns ``{"sha256": hex, "tables": [{"table", "rows", "md5"}]}``.
+    """
+    conn = duckdb.connect(str(db_path), read_only=True)
+    try:
+        names = [r[0] for r in conn.execute("SELECT table_name FROM duckdb_tables() ORDER BY table_name").fetchall()]
+        digest = hashlib.sha256()
+        tables = []
+        for name in names:
+            if _fingerprint_excluded(name):
+                continue
+            quoted = '"' + name.replace('"', '""') + '"'
+            rows, table_md5 = conn.execute(
+                f"SELECT count(*), md5(coalesce(string_agg(md5(CAST(t AS VARCHAR)), chr(31) "
+                f"ORDER BY md5(CAST(t AS VARCHAR))), chr(31))) FROM {quoted} AS t"
+            ).fetchone()
+            tables.append({"table": name, "rows": int(rows), "md5": table_md5})
+            digest.update(f"{name}:{rows}:{table_md5}\n".encode())
+        return {"sha256": digest.hexdigest(), "tables": tables}
+    finally:
+        conn.close()
 
 
 # ─────────────────────────────────────────────────────────────────────────
