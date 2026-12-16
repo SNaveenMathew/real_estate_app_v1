@@ -237,6 +237,9 @@ class Settings(BaseSettings):
     judge_max_tokens: int = 256
     judge_timeout_s: float = 60.0
     judge_prompt_max_chars: int = 12000
+    # Independent samples per free-text verdict. 1 = one call. 2+ = the same rubric is graded again; any split is
+    # recorded as INCONCLUSIVE (judge_disagreement), never silently rounded to a pass or a failure.
+    judge_samples: int = 1
 
     # Optional per-million-token pricing overrides for USD cost attribution (0.0 for local free inference).
     llm_prompt_cost_per_1m_usd: float = 0.0

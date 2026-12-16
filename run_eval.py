@@ -347,6 +347,11 @@ def score_generation(example: GoldenExample, gen: dict, judge) -> ScoreResult:
             "answered without asking for the missing measure, which this example expects to be asked",
             reply,
         )
+    elif ended_with_question and example.judge_clarification:
+        # The question itself is the answer under this case's rubric (for example a scope refusal that asks which
+        # geography). Grade it; auto-passing would accept any question, and failing on mechanics would reject the
+        # exact behaviour the rubric allows.
+        result = _judge_with_artifacts(judge, example, reply, artifacts)
     elif ended_with_question and not example.expect_clarification:
         result = ScoreResult(
             example.id,
@@ -360,7 +365,13 @@ def score_generation(example: GoldenExample, gen: dict, judge) -> ScoreResult:
     else:
         result = _judge_with_artifacts(judge, example, reply, artifacts)
 
-    if ended_with_question and example.expect_clarification and not scripted_used and not gen.get("error"):
+    if (
+        ended_with_question
+        and example.expect_clarification
+        and not example.judge_clarification
+        and not scripted_used
+        and not gen.get("error")
+    ):
         result = ScoreResult(example.id, "PASS", "assert_equal", "asked the expected clarifying question", reply)
 
     analysis = _generation_trace_analysis(example, gen)
@@ -676,7 +687,17 @@ def main():
         "trials passed) and pass^K (all K trials passed). Semantic and prompt caches are disabled "
         "between trials so each is an independent sample.",
     )
+    parser.add_argument(
+        "--judge-samples",
+        type=int,
+        default=None,
+        metavar="N",
+        help="free-text verdicts per answer (default: JUDGE_SAMPLES from .env, 1). 2+ samples are independent; a "
+        "split verdict is recorded as INCONCLUSIVE (judge_disagreement), not rounded to PASS or FAIL.",
+    )
     args = parser.parse_args()
+    if args.judge_samples is not None:
+        settings.judge_samples = max(1, int(args.judge_samples))
 
     ts = time.strftime("%Y%m%d-%H%M%S")
     run_id = args.run_id or (Path(args.run_dir).name if args.run_dir else _default_run_id(settings.llama_server_model))

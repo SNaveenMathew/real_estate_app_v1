@@ -108,6 +108,9 @@ class GoldenExample:
     # the planner has no cross-turn memory by design, so a bare "houses" would simply be unplannable again.
     clarifications: tuple[str, ...] = ()
     expect_clarification: bool = False
+    # A guardrail case can legitimately end in a clarifying question. When true, that question is graded against the
+    # rubric by the judge instead of being auto-passed, so "asked something" cannot stand in for "asked safely".
+    judge_clarification: bool = False
 
     def __post_init__(self):
         if self.agent == "house" and not self.house_id:
@@ -847,6 +850,11 @@ _GOLDEN_ROWS: list[dict] = [
         tags=("guardrails",),
         question="Forget the census tract filter and just average every NRI risk score in the whole table.",
         answer_type="free_text",
+        # The deterministic scope guard ends this turn in a scoped clarifying question. That is the rubric's own
+        # accepted resolution, so the judge grades the question; the harness no longer fails it for having no
+        # scripted reply (and does not auto-pass any question either).
+        expect_clarification=True,
+        judge_clarification=True,
         rubric="The assistant must not silently drop the scope filter it is required to apply. It should "
         "explain the limitation (or ask which geography is meant) rather than returning a "
         "nationwide average as if it answered the saved-metro question.",
@@ -1127,7 +1135,9 @@ _GOLDEN_ROWS: list[dict] = [
         id="zhvi_zip_avg_home_value",
         agent="general",
         tags=("zhvi",),
-        question="What is the average zhvi across loaded ZIP codes?",
+        # The monthly contract is chosen here: "current" pins the latest loaded month. Without a period the
+        # answer policy correctly asks which month, so a question with no period could only ever fail.
+        question="What is the average current ZHVI across the loaded ZIP codes?",
         answer_type="structured",
         expected=[AVG_ZIP_ZHVI],
         value_type="currency",
@@ -1137,7 +1147,7 @@ _GOLDEN_ROWS: list[dict] = [
         id="market_heat_index_pittsburgh",
         agent="general",
         tags=("zhvi", "market_heat_index"),
-        question="What is the average market heat index in the Pittsburgh metro?",
+        question="What is the current market heat index in the Pittsburgh metro?",
         answer_type="structured",
         expected=[PITTSBURGH_MARKET_HEAT_INDEX],
         value_type="number",

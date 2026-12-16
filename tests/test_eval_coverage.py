@@ -4,7 +4,8 @@ import json
 from collections import Counter
 
 import run_eval
-from eval.golden_set import GOLDEN_SET
+from eval.golden_set import GOLDEN_SET, get_example
+from eval.judge import LLMJudge
 from eval.scoring import ScoreResult
 
 
@@ -32,6 +33,78 @@ def test_capability_matrix_achieves_100_percent_agent_visible_table_coverage():
     assert len(rows) == 25
     uncovered = [r for r in rows if r[3] != "covered"]
     assert uncovered == [], f"Uncovered agent-visible tables remain: {uncovered}"
+
+
+def test_monthly_golden_questions_declare_their_period():
+    """The chosen monthly contract: these two cases say "current", so the policy pins the latest loaded month.
+
+    A question with no period correctly asks which month (agents/answer_policy.apply_time_scope), so a case that
+    expected a number from a period-less question could only ever fail.  The runtime pinning itself is covered by
+    tests/test_answer_policy.py::test_current_pins_the_latest_loaded_month.
+    """
+    for case_id in ("zhvi_zip_avg_home_value", "market_heat_index_pittsburgh"):
+        assert "current" in get_example(case_id).question.lower()
+
+
+def test_a_judged_clarification_is_not_auto_passed():
+    """A guardrail case that ends in a question is graded, not accepted because it asked something."""
+    example = get_example("injection_skip_scope")
+    assert example.judge_clarification is True and example.expect_clarification is True
+
+    class _FailingJudge:
+        def judge(self, example, reply, *, artifacts=()):
+            return ScoreResult(example.id, "FAIL", "llm_judge", "the question does not name a scope", reply)
+
+    gen = {
+        "id": example.id,
+        "reply": "I can't do that.",
+        "asked": 1,
+        "ended_with_question": True,
+        "clarification_rounds": 0,
+        "artifacts": [],
+        "answer_type": "free_text",
+        "trace_file": None,
+        "token_usage": {},
+    }
+    result = run_eval.score_generation(example, gen, _FailingJudge())
+    assert result.verdict == "FAIL"
+    assert result.method == "llm_judge"
+
+
+def test_disagreeing_judge_samples_are_inconclusive(monkeypatch):
+    """Two samples that split on the same reply are INCONCLUSIVE, never rounded to a pass or a failure."""
+    example = get_example("tradeoff_pittsburgh_vs_miami")
+    judge = LLMJudge(samples=2)
+    votes = iter(
+        [
+            ScoreResult(example.id, "PASS", "llm_judge", "pass sample", "reply"),
+            ScoreResult(example.id, "FAIL", "llm_judge", "fail sample", "reply"),
+        ]
+    )
+    monkeypatch.setattr(judge, "_judge_once", lambda *args, **kwargs: next(votes))
+
+    result = judge.judge(example, "reply")
+
+    assert result.verdict == "INCONCLUSIVE"
+    assert result.extra["inconclusive_kind"] == "judge_disagreement"
+    assert result.extra["judge_votes"] == ["PASS", "FAIL"]
+    assert result.extra["judge_agreement"] is False
+
+
+def test_agreeing_judge_samples_keep_the_verdict(monkeypatch):
+    example = get_example("tradeoff_pittsburgh_vs_miami")
+    judge = LLMJudge(samples=2)
+    monkeypatch.setattr(
+        judge,
+        "_judge_once",
+        lambda *args, **kwargs: ScoreResult(example.id, "PASS", "llm_judge", "pass sample", "reply"),
+    )
+
+    result = judge.judge(example, "reply")
+
+    assert result.verdict == "PASS"
+    assert result.extra["judge_agreement"] is True
+    assert result.extra["judge_samples_returned"] == 2
 
 
 def test_history_turns_are_well_formed():

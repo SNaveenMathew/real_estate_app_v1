@@ -126,9 +126,11 @@ class JudgeBackend:
 class LLMJudge(JudgeBackend):
     """Calls an Outlines schema-constrained chat model as the judge. Lazily connects on first use."""
 
-    def __init__(self, base_url: str | None = None, model: str | None = None):
+    def __init__(self, base_url: str | None = None, model: str | None = None, samples: int | None = None):
         self.base_url = base_url or settings.judge_llama_server_base_url
         self.model = model or settings.judge_llama_server_model
+        requested = samples if samples is not None else int(getattr(settings, "judge_samples", 1) or 1)
+        self.samples = max(1, int(requested))
         self._llm = None
 
     def _client(self):
@@ -146,7 +148,8 @@ class LLMJudge(JudgeBackend):
             )
         return self._llm
 
-    def judge(self, example: GoldenExample, reply: str, *, artifacts: list[dict] | tuple = ()) -> ScoreResult:
+    def _judge_once(self, example: GoldenExample, reply: str, artifacts: list[dict] | tuple) -> ScoreResult:
+        """One verdict, with one retry for a transport or schema failure. Returns INCONCLUSIVE after that."""
         from langchain_core.messages import HumanMessage, SystemMessage
 
         prompt = _build_judge_prompt(example, reply, artifacts=artifacts)
@@ -214,6 +217,40 @@ class LLMJudge(JudgeBackend):
             reply,
             extra={**meta, "judge_attempts": attempts, "inconclusive_kind": inconclusive_kind},
         )
+
+    def judge(self, example: GoldenExample, reply: str, *, artifacts: list[dict] | tuple = ()) -> ScoreResult:
+        """Grade with one or more independent samples; a split verdict is INCONCLUSIVE, not a coin flip."""
+        samples = [self._judge_once(example, reply, artifacts) for _ in range(self.samples)]
+        votes = [sample.verdict for sample in samples]
+        attempts = sum(int((sample.extra or {}).get("judge_attempts", 0) or 0) for sample in samples)
+        meta = {
+            "judge_model": self.model,
+            "judge_samples_requested": self.samples,
+            "judge_samples_returned": len(samples),
+            "judge_votes": votes,
+            "judge_attempts": attempts,
+        }
+        inconclusive = next((sample for sample in samples if sample.verdict == "INCONCLUSIVE"), None)
+        if inconclusive is not None:
+            inconclusive.extra = {**inconclusive.extra, **meta, "judge_agreement": False}
+            return inconclusive
+        if len(set(votes)) > 1:
+            reasons = " | ".join(f"{sample.verdict}: {sample.reason}" for sample in samples)
+            return ScoreResult(
+                example.id,
+                "INCONCLUSIVE",
+                "llm_judge",
+                f"judge samples disagreed ({', '.join(votes)}): {reasons[:500]}",
+                reply,
+                extra={
+                    **meta,
+                    "judge_agreement": False,
+                    "inconclusive_kind": "judge_disagreement",
+                },
+            )
+        result = samples[0]
+        result.extra = {**result.extra, **meta, "judge_agreement": True}
+        return result
 
 
 def _parse_judge_json(text: str) -> dict | None:
