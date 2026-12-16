@@ -162,6 +162,66 @@ def test_get_nearby_sold_homes_emits_table_artifact(reference_data):
     assert "sold" in (art.get("title") or "").lower()
 
 
+def test_get_nearby_sold_homes_returns_the_excluded_sale_flagged(reference_data):
+    """The $1 non-arm's-length sale is evidence: the tool must show it and mark it excluded, not hide it."""
+    from agents.house_agent import make_house_approved_functions
+
+    reference_data.execute(
+        "INSERT INTO sold_homes (sale_id, address, city, tract_fips, sold_price, is_arms_length) "
+        "VALUES ('S2', '9 Penny Lane', 'PITTSBURGH', '42003040100', 1, FALSE)"
+    )
+
+    A.reset_artifacts()
+    funcs = make_house_approved_functions("h1")
+    result = funcs["get_nearby_sold_homes"]()
+
+    assert "9 Penny Lane" in result
+    assert "excluded" in result.lower()
+    produced = A.collect_artifacts()
+    assert len(produced) == 1
+    rows = produced[0]["rows"]
+    excluded = [row for row in rows if "9 Penny Lane" in str(row)]
+    assert len(excluded) == 1, "the excluded sale must appear exactly once"
+    assert "excluded" in str(excluded[0]).lower()
+
+
+def test_get_nearby_sold_homes_keeps_an_excluded_sale_outside_the_ten_newest(reference_data):
+    """A $1 sale older than the 10 newest rows is still evidence: append it to the table, flagged."""
+    from agents.house_agent import make_house_approved_functions
+
+    for i in range(12):
+        reference_data.execute(
+            "INSERT INTO sold_homes (sale_id, address, city, tract_fips, sold_price, is_arms_length, sold_date) "
+            f"VALUES ('BULK{i}', '{i} Market St', 'PITTSBURGH', '42003040100', {300000 + i * 1000}, TRUE, "
+            f"DATE '2024-{i + 1:02d}-01')"
+        )
+    reference_data.execute(
+        "INSERT INTO sold_homes (sale_id, address, city, tract_fips, sold_price, is_arms_length, sold_date) "
+        "VALUES ('OLD1', '1 Old Penny Ln', 'PITTSBURGH', '42003040100', 1, FALSE, DATE '2020-01-01')"
+    )
+    reference_data.execute(
+        "INSERT INTO sold_homes (sale_id, address, city, tract_fips, sold_price, is_arms_length, sold_date) "
+        "VALUES ('OLD2', '2 Old Penny Ln', 'PITTSBURGH', '42003040100', 500, FALSE, DATE '2021-01-01')"
+    )
+
+    A.reset_artifacts()
+    funcs = make_house_approved_functions("h1")
+    result = funcs["get_nearby_sold_homes"]()
+
+    assert "1 Old Penny Ln" in result and "2 Old Penny Ln" in result
+    produced = A.collect_artifacts()
+    rows = produced[0]["rows"]
+    assert len(rows) == 12, f"expected 10 recent rows plus both excluded rows, got {len(rows)}"
+    addresses = [row["address"] for row in rows]
+    assert addresses == [f"{i} Market St" for i in range(11, 1, -1)] + [
+        "2 Old Penny Ln",
+        "1 Old Penny Ln",
+    ], "expected the 10 newest rows first, then the excluded rows from the tail"
+    excluded = [row for row in rows if "Old Penny Ln" in str(row)]
+    assert len(excluded) == 2, "both excluded sales must be in the table artifact"
+    assert all("excluded" in str(row).lower() for row in excluded)
+
+
 def test_get_nearby_sold_homes_no_artifact_when_no_comps(reference_data):
     """
     When there are no sold homes in the tract, the function must not emit an artifact.

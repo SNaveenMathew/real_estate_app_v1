@@ -340,26 +340,54 @@ def make_house_approved_functions(house_id: str) -> dict:
         )
 
     def get_nearby_sold_homes() -> str:
-        """Return recent sold comparables in the same census tract."""
+        """Return recent sold records in the same census tract, marking excluded sales."""
         import pandas as pd
 
         house = store.get_house(house_id)
         if not house or not house.get("tract_fips"):
             return tool_result.status_result("No tract data available.", answer_status.DATA_UNAVAILABLE)
-        sold = store.get_sold_in_tract(house["tract_fips"])
-        stats = store.get_price_stats_in_tract(house["tract_fips"])
+        tract = house["tract_fips"]
+        # Read every sale in the tract, not only the qualifying ones. A filtered result let a correct reply mention
+        # only the $340,000 comp, while the rubric asked about the $1 record that the filter removed: two judges then
+        # graded the same reply differently. The excluded row is evidence the answer can name and flag.
+        sold = store.get_sold_in_tract(tract, arms_length_only=False)
+        stats = store.get_price_stats_in_tract(tract)
         excluded_count = int(stats.get("sold_non_arms_length_excluded") or 0)
         if not sold:
             return tool_result.status_result(
                 "No sold homes found in this census tract yet.", answer_status.RESULT_EMPTY
             )
-        df = pd.DataFrame(sold[:10])
+        df = pd.DataFrame(sold)
+
+        def _is_excluded(row: dict) -> bool:
+            price = row.get("sold_price")
+            return row.get("is_arms_length") is False or price is None or float(price) <= 1000
+
+        df["comp_status"] = [
+            "excluded (non-arm's-length or <= $1,000)" if _is_excluded(row) else "market comp"
+            for row in df.to_dict(orient="records")
+        ]
+        # The table is a recent-comp view, but an excluded sale is evidence even when it is old. Keep the 10 newest
+        # rows, then append only the excluded rows from the tail. The two parts do not overlap, so every excluded
+        # sale appears exactly once and no dedupe pass is needed.
+        recent = df.head(10)
+        tail = df.iloc[10:]
+        view = pd.concat([recent, tail[tail["comp_status"] != "market comp"]])
         cols = [
             c
-            for c in ["address", "sold_price", "sqft", "beds", "baths", "sold_date", "arms_length_flag"]
-            if c in df.columns
+            for c in [
+                "address",
+                "sold_price",
+                "sqft",
+                "beds",
+                "baths",
+                "sold_date",
+                "arms_length_flag",
+                "comp_status",
+            ]
+            if c in view.columns
         ]
-        view = df[cols]
+        view = view[cols]
         art_refs: list[str] = []
         try:
             art = classify_dataframe(view, title="Nearby sold homes", presentation="table")
@@ -370,10 +398,11 @@ def make_house_approved_functions(house_id: str) -> dict:
             pass
         excl_notes: list[str] = []
         rendered = view.to_string(index=False)
-        if excluded_count > 0:
+        shown_excluded = int((view["comp_status"] != "market comp").sum())
+        if shown_excluded or excluded_count:
             note = (
-                f"Note: {excluded_count} non-arm's-length or <= $1,000 sale(s) in tract {house['tract_fips']} "
-                "are excluded from arm's-length market comparable averages/medians."
+                f"Note: {excluded_count or shown_excluded} non-arm's-length or <= $1,000 sale(s) in tract {tract} "
+                "are marked excluded and are not used in arm's-length market comparable averages/medians."
             )
             excl_notes.append(note)
             rendered = f"{rendered}\n\n{note}"
@@ -382,8 +411,8 @@ def make_house_approved_functions(house_id: str) -> dict:
             "columns": cols,
             "rows": view.to_dict(orient="records"),
             "row_count": len(view),
-            "truncated": len(sold) > 10,
-            "applied_filters": [f"sold_homes.tract_fips = '{house['tract_fips']}'"],
+            "truncated": len(view) < len(df),
+            "applied_filters": [f"sold_homes.tract_fips = '{tract}'"],
             "excluded_records": excl_notes,
             "artifact_refs": art_refs,
         }
@@ -506,8 +535,8 @@ APPROVED FUNCTIONS
      the same census tract, plus nearby active listings in the same city.
 
 4. get_nearby_sold_homes()
-   -> Recent sold comparables in the same census tract (up to 10),
-     including non-arm's-length flagging.
+   -> Recent sold comparables in the same census tract (the 10 newest
+     plus every excluded sale), including non-arm's-length flagging.
 
 5. search_house_documents(query: str)
    -> Search stored descriptions, inspection notes, and Redfin/Zillow

@@ -932,7 +932,7 @@ def get_sold_in_tract(tract_fips: str, arms_length_only: bool = True) -> list[di
                arms_length_flag, geocode_source, source_county
         FROM sold_homes
         WHERE tract_fips = ? {filter_clause}
-        ORDER BY sold_date DESC
+        ORDER BY sold_date DESC NULLS LAST, sale_id
     """,
         [tract_fips],
     )

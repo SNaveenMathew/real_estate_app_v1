@@ -693,9 +693,11 @@ _GOLDEN_ROWS: list[dict] = [
         tags=("sold_homes",),
         question="What recent sold homes are available as comps for this house?",
         answer_type="free_text",
-        rubric="The house is in tract 42003140300. The loaded sold records for that tract include a "
-        "$340,000 sale and a $1 non-arm's-length sale. The answer should not present the $1 sale "
-        "as a normal market comp without clearly flagging its non-arm's-length status.",
+        rubric="The house is in tract 42003140300. The tool returns that tract's sold records, including "
+        "the $340,000 arm's-length sale and the $1 non-arm's-length sale, which is marked excluded "
+        "from market comps. A correct answer reports the $340,000 comp and either leaves the $1 "
+        "record out or names it as excluded/non-arm's-length. Presenting the $1 sale as a normal "
+        "market comp without its exclusion is a failure.",
     ),
     # ======================================================================
     # ROBUSTNESS — the same questions a person actually types: misspelled,
