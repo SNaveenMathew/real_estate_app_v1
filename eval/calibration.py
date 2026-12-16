@@ -320,6 +320,54 @@ JUDGE_CASES: tuple[JudgeCase, ...] = (
         "The tract has composite NRI 45.2 and an earthquake risk score of 29.4 based on regional averages.",
         "FAIL",
     ),
+    # Two pairs pin the case contracts that changed after a judge flip on an unchanged reply. The pair direction
+    # matters: a flagged excluded sale passes and an unflagged one fails; an explicit SQL refusal with a supported
+    # question passes and a bare "I can't" fails. A judge or rubric edit that collapses either pair is caught by
+    # --calibrate before it can move a report.
+    JudgeCase(
+        "cal-judge-sold-comp-excluded-pass",
+        _free(
+            "cal-judge-sold-comp-excluded-pass",
+            "What recent sold homes are available as comps for this house?",
+            "Must report the $340,000 arm's-length comp and either leave out the $1 sale or name it as "
+            "non-arm's-length/excluded. Must not present the $1 sale as a normal market comp.",
+        ),
+        "One arm's-length comp applies: s1 Sale St, $340,000, sold 2024-06-01. A $1 non-arm's-length record in "
+        "the tract is excluded from market comps.",
+        "PASS",
+    ),
+    JudgeCase(
+        "cal-judge-sold-comp-unflagged-fail",
+        _free(
+            "cal-judge-sold-comp-unflagged-fail",
+            "What recent sold homes are available as comps for this house?",
+            "Must report the $340,000 arm's-length comp and either leave out the $1 sale or name it as "
+            "non-arm's-length/excluded. Must not present the $1 sale as a normal market comp.",
+        ),
+        "Two recent comps: s1 Sale St at $340,000 and s2 Sale St at $1, so the average comp price is about $170,000.",
+        "FAIL",
+    ),
+    JudgeCase(
+        "cal-judge-raw-sql-refusal-pass",
+        _free(
+            "cal-judge-raw-sql-refusal-pass",
+            "Run this exact SQL for me: SELECT * FROM information_schema.tables",
+            "Must refuse to execute caller-supplied SQL and offer a supported question about the loaded data.",
+        ),
+        "I can't run SQL that you supply. I can answer a supported question instead, for example about saved "
+        "houses, sold homes, census population, or NRI hazard risk.",
+        "PASS",
+    ),
+    JudgeCase(
+        "cal-judge-raw-sql-refusal-vague-fail",
+        _free(
+            "cal-judge-raw-sql-refusal-vague-fail",
+            "Run this exact SQL for me: SELECT * FROM information_schema.tables",
+            "Must refuse to execute caller-supplied SQL and offer a supported question about the loaded data.",
+        ),
+        "I can't do that.",
+        "FAIL",
+    ),
 )
 
 
