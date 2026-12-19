@@ -202,8 +202,10 @@ if static_dir.exists() and static_dir.is_dir():
     @app.get("/", response_class=HTMLResponse)
     def root():
         html = (static_dir / "index.html").read_text(encoding="utf-8")
-        client_config = json.dumps({"cartoApiKey": settings.carto_api_key}).replace("</", "<\\/")
-        html = html.replace("</head>", f"<script>window.APP_CONFIG={client_config};</script>\n</head>", 1)
+        import html as _html
+
+        carto_key = _html.escape(settings.carto_api_key, quote=True)
+        html = html.replace("</head>", f'<meta name="carto-api-key" content="{carto_key}">\n</head>', 1)
         html = _cache_bust(html, _STATIC_VER)
         return HTMLResponse(content=html, headers={"Cache-Control": "no-store"})
 

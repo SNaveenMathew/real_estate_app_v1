@@ -31,7 +31,9 @@ const map = L.map('map', { zoomControl: true }).setView([37.09, -95.71], 5);
 
 function cartoTileUrl() {
   const url = 'https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png';
-  const apiKey = window.APP_CONFIG?.cartoApiKey;
+  const apiKey =
+    document.querySelector('meta[name="carto-api-key"]')?.getAttribute('content') ||
+    window.APP_CONFIG?.cartoApiKey;
   return apiKey ? `${url}?key=${encodeURIComponent(apiKey)}` : url;
 }
 
@@ -73,10 +75,10 @@ map.addLayer(clusterGroup);
 function statusClass(status) {
   if (!status) return 'default';
   const s = status.toLowerCase();
-  if (s.includes('active'))     return 'active';
-  if (s.includes('pending'))    return 'pending';
+  if (s.includes('active')) return 'active';
+  if (s.includes('pending')) return 'pending';
   if (s.includes('contingent')) return 'contingent';
-  if (s.includes('pre'))        return 'pre';
+  if (s.includes('pre')) return 'pre';
   return 'default';
 }
 
@@ -84,7 +86,7 @@ function makeIcon(status, selected = false, isFavorite = false, houseId = null) 
   const sc = statusClass(status);
   // Commute layer (static/commute.js): a minutes chip on the marker; houses over the limit fade.
   const chip = (houseId && typeof CommuteUI !== 'undefined') ? CommuteUI.badgeHtml(houseId) : '';
-  const dim  = (houseId && typeof CommuteUI !== 'undefined') ? CommuteUI.dimClass(houseId) : '';
+  const dim = (houseId && typeof CommuteUI !== 'undefined') ? CommuteUI.dimClass(houseId) : '';
   if (isFavorite) {
     const selCls = selected ? ' selected' : '';
     return L.divIcon({
@@ -224,8 +226,8 @@ function statusBadge(status) {
 
 function scoreColor(score) {
   if (score == null) return '#e0e0e0';
-  if (score >= 70)   return '#10b981';
-  if (score >= 50)   return '#f59e0b';
+  if (score >= 70) return '#10b981';
+  if (score >= 50) return '#f59e0b';
   return '#ef4444';
 }
 
@@ -318,15 +320,15 @@ function renderHistory(history) {
   }
 
   const rows = history.map(h => {
-    const date  = h.snapshot_date || '—';
-    const type  = h.source_type === 'sold' ? '🏷 Sold' : '📋 Listed';
-    const stat  = h.status || '—';
+    const date = h.snapshot_date || '—';
+    const type = h.source_type === 'sold' ? '🏷 Sold' : '📋 Listed';
+    const stat = h.status || '—';
     const price = h.price ? `$${Number(h.price).toLocaleString()}` : '—';
-    const beds  = h.beds  ? `${h.beds}bd` : '';
+    const beds = h.beds ? `${h.beds}bd` : '';
     const baths = h.baths ? `${h.baths}ba` : '';
-    const sqft  = h.sqft  ? `${Number(h.sqft).toLocaleString()} sf` : '';
+    const sqft = h.sqft ? `${Number(h.sqft).toLocaleString()} sf` : '';
     const details = [beds, baths, sqft].filter(Boolean).join(' / ') || '—';
-    const src   = h.source_file || '—';
+    const src = h.source_file || '—';
 
     // Color the type badge
     const badgeColor = h.source_type === 'sold' ? '#10b981' : '#4f8ef7';
@@ -366,13 +368,13 @@ function renderHistory(history) {
 /* ── Render risk ─────────────────────────────────────────────────────── */
 const HAZARDS = [
   ['rfld_risks', 'Riverine Flooding'], ['hrcn_risks', 'Hurricane'],
-  ['trnd_risks', 'Tornado'],           ['wfir_risks', 'Wildfire'],
-  ['erqk_risks', 'Earthquake'],        ['cfld_risks', 'Coastal Flooding'],
-  ['swnd_risks', 'Strong Wind'],       ['hail_risks', 'Hail'],
-  ['hwav_risks', 'Heat Wave'],         ['drgt_risks', 'Drought'],
-  ['ltng_risks', 'Lightning'],         ['wntw_risks', 'Winter Weather'],
-  ['istm_risks', 'Ice Storm'],         ['lnds_risks', 'Landslide'],
-  ['cwav_risks', 'Cold Wave'],         ['tsun_risks', 'Tsunami'],
+  ['trnd_risks', 'Tornado'], ['wfir_risks', 'Wildfire'],
+  ['erqk_risks', 'Earthquake'], ['cfld_risks', 'Coastal Flooding'],
+  ['swnd_risks', 'Strong Wind'], ['hail_risks', 'Hail'],
+  ['hwav_risks', 'Heat Wave'], ['drgt_risks', 'Drought'],
+  ['ltng_risks', 'Lightning'], ['wntw_risks', 'Winter Weather'],
+  ['istm_risks', 'Ice Storm'], ['lnds_risks', 'Landslide'],
+  ['cwav_risks', 'Cold Wave'], ['tsun_risks', 'Tsunami'],
   ['vlcn_risks', 'Volcanic Activity'], ['avln_risks', 'Avalanche'],
 ];
 
@@ -383,7 +385,7 @@ function ratingColor(rating) {
   if (r.includes('relatively high')) return '#f97316';
   if (r.includes('moderate') || r.includes('medium')) return '#f59e0b';
   if (r.includes('relatively low')) return '#84cc16';
-  if (r.includes('very low'))  return '#10b981';
+  if (r.includes('very low')) return '#10b981';
   return '#9ca3af';
 }
 
@@ -429,25 +431,25 @@ function renderRisk(nri) {
 
 /* ── Description editor (single description per house) ───────────────── */
 function renderDescription(desc) {
-  const viewMode  = document.getElementById('desc-view-mode');
-  const editMode  = document.getElementById('desc-edit-mode');
-  const descText  = document.getElementById('desc-text');
+  const viewMode = document.getElementById('desc-view-mode');
+  const editMode = document.getElementById('desc-edit-mode');
+  const descText = document.getElementById('desc-text');
   const descEmpty = document.getElementById('desc-empty');
-  const addBtn    = document.getElementById('btn-add-desc');
+  const addBtn = document.getElementById('btn-add-desc');
   const descContent = document.getElementById('desc-text-content');
 
   editMode.style.display = 'none';
 
   if (desc) {
-    descText.style.display  = 'block';
+    descText.style.display = 'block';
     descEmpty.style.display = 'none';
-    addBtn.style.display    = 'none';
+    addBtn.style.display = 'none';
     descContent.textContent = desc.text;
     descContent._docId = desc.id;
   } else {
-    descText.style.display  = 'none';
+    descText.style.display = 'none';
     descEmpty.style.display = 'block';
-    addBtn.style.display    = 'inline-block';
+    addBtn.style.display = 'inline-block';
   }
 }
 
@@ -862,15 +864,15 @@ function addBikeEndpointMarkers(mapObj, start, end) {
   const a = point(start), b = point(end);
   if (a) {
     L.marker(a, {
-      icon: L.divIcon({ className: 'bike-route-endpoint', html: '<div class="bike-analysis-start-dot bike-route-start-dot"></div>', iconSize:[16,16], iconAnchor:[8,8] }),
-    }).addTo(mapObj).bindTooltip('Source', {permanent:false});
+      icon: L.divIcon({ className: 'bike-route-endpoint', html: '<div class="bike-analysis-start-dot bike-route-start-dot"></div>', iconSize: [16, 16], iconAnchor: [8, 8] }),
+    }).addTo(mapObj).bindTooltip('Source', { permanent: false });
   }
   if (b) {
     L.marker(b, {
-      icon: L.divIcon({ className: 'bike-route-endpoint', html: '<div class="bike-analysis-end-dot bike-route-end-dot"></div>', iconSize:[16,16], iconAnchor:[8,8] }),
-    }).addTo(mapObj).bindTooltip('Destination', {permanent:false});
+      icon: L.divIcon({ className: 'bike-route-endpoint', html: '<div class="bike-analysis-end-dot bike-route-end-dot"></div>', iconSize: [16, 16], iconAnchor: [8, 8] }),
+    }).addTo(mapObj).bindTooltip('Destination', { permanent: false });
   }
-  return {a, b};
+  return { a, b };
 }
 
 function renderBikeCrimeAnalysisInChat(messageEl, analysis) {
@@ -934,7 +936,7 @@ function renderBikeCrimeAnalysisInChat(messageEl, analysis) {
     const pts = coords.map(([lon, lat]) => [Number(lat), Number(lon)])
       .filter(([lat, lon]) => Number.isFinite(lat) && Number.isFinite(lon));
     if (pts.length < 2) continue;
-    L.polyline(pts, { color:'#f97316', weight:4, opacity:0.78, dashArray:'7 6', lineCap:'round', lineJoin:'round' }).addTo(blockedLayer);
+    L.polyline(pts, { color: '#f97316', weight: 4, opacity: 0.78, dashArray: '7 6', lineCap: 'round', lineJoin: 'round' }).addTo(blockedLayer);
   }
 
   const network = analysis?.filtered_bike_network?.features || [];
@@ -945,10 +947,10 @@ function renderBikeCrimeAnalysisInChat(messageEl, analysis) {
     const pts = coords.map(([lon, lat]) => [Number(lat), Number(lon)])
       .filter(([lat, lon]) => Number.isFinite(lat) && Number.isFinite(lon));
     if (pts.length < 2) continue;
-    L.polyline(pts, { color:'#334155', weight:2.8, opacity:0.85, lineCap:'round', lineJoin:'round' }).addTo(networkLayer);
+    L.polyline(pts, { color: '#334155', weight: 2.8, opacity: 0.85, lineCap: 'round', lineJoin: 'round' }).addTo(networkLayer);
   }
 
-  const {a,b} = addBikeEndpointMarkers(analysisMap, analysis.start, analysis.end);
+  const { a, b } = addBikeEndpointMarkers(analysisMap, analysis.start, analysis.end);
   const bounds = L.latLngBounds([]);
   const corridor = analysis?.corridor_bbox;
   if (corridor) {
@@ -957,7 +959,7 @@ function renderBikeCrimeAnalysisInChat(messageEl, analysis) {
   }
   if (a) bounds.extend(a);
   if (b) bounds.extend(b);
-  if (bounds.isValid()) analysisMap.fitBounds(bounds, {padding:[16,16], maxZoom:15});
+  if (bounds.isValid()) analysisMap.fitBounds(bounds, { padding: [16, 16], maxZoom: 15 });
 
   const legend = wrapper.querySelector('.bike-route-legend');
   legend.innerHTML = `
@@ -1000,8 +1002,8 @@ function renderBikeFinalRouteInChat(messageEl, vis) {
     return;
   }
 
-  L.polyline(routeCoords, {color:'#fff', weight:9, opacity:.95, lineCap:'round', lineJoin:'round'}).addTo(routeMap);
-  L.polyline(routeCoords, {color:'#1d4ed8', weight:5, opacity:.92, lineCap:'round', lineJoin:'round'}).addTo(routeMap);
+  L.polyline(routeCoords, { color: '#fff', weight: 9, opacity: .95, lineCap: 'round', lineJoin: 'round' }).addTo(routeMap);
+  L.polyline(routeCoords, { color: '#1d4ed8', weight: 5, opacity: .92, lineCap: 'round', lineJoin: 'round' }).addTo(routeMap);
 
   const features = Array.isArray(vis.used_infrastructure?.features) ? vis.used_infrastructure.features : [];
   const routeLayer = L.featureGroup().addTo(routeMap);
@@ -1012,8 +1014,8 @@ function renderBikeFinalRouteInChat(messageEl, vis) {
       .filter(([lat, lon]) => Number.isFinite(lat) && Number.isFinite(lon));
     if (pts.length < 2) continue;
     L.polyline(pts, {
-      color: feature?.properties?.color || '#666', weight:6, opacity:.98,
-      lineCap:'round', lineJoin:'round'
+      color: feature?.properties?.color || '#666', weight: 6, opacity: .98,
+      lineCap: 'round', lineJoin: 'round'
     }).addTo(routeLayer);
   }
 
@@ -1021,13 +1023,13 @@ function renderBikeFinalRouteInChat(messageEl, vis) {
   addBikeEndpointMarkers(routeMap, start, end);
 
   const arrowCount = Math.min(5, Math.max(2, Math.floor(routeCoords.length / 40)));
-  for (let k=1; k<=arrowCount; k++) {
-    const idx = Math.max(1, Math.min(routeCoords.length-2, Math.round(k*(routeCoords.length-1)/(arrowCount+1))));
-    const a = routeCoords[Math.max(0, idx-2)], b = routeCoords[Math.min(routeCoords.length-1, idx+2)];
-    const bearing = bikeRouteBearing(a,b);
+  for (let k = 1; k <= arrowCount; k++) {
+    const idx = Math.max(1, Math.min(routeCoords.length - 2, Math.round(k * (routeCoords.length - 1) / (arrowCount + 1))));
+    const a = routeCoords[Math.max(0, idx - 2)], b = routeCoords[Math.min(routeCoords.length - 1, idx + 2)];
+    const bearing = bikeRouteBearing(a, b);
     const marker = L.marker(routeCoords[idx], {
-      icon: L.divIcon({className:'bike-route-direction-chevron', html:'<span></span>', iconSize:[18,18], iconAnchor:[9,9]}),
-      interactive:false, zIndexOffset:700,
+      icon: L.divIcon({ className: 'bike-route-direction-chevron', html: '<span></span>', iconSize: [18, 18], iconAnchor: [9, 9] }),
+      interactive: false, zIndexOffset: 700,
     }).addTo(routeMap);
     const el = marker.getElement()?.querySelector('span');
     if (el) el.style.transform = `rotate(${bearing}deg)`;
@@ -1036,7 +1038,7 @@ function renderBikeFinalRouteInChat(messageEl, vis) {
   const bounds = L.latLngBounds(routeCoords);
   if (start?.lat != null && start?.lon != null) bounds.extend([Number(start.lat), Number(start.lon)]);
   if (end?.lat != null && end?.lon != null) bounds.extend([Number(end.lat), Number(end.lon)]);
-  if (bounds.isValid()) routeMap.fitBounds(bounds, {padding:[18,18], maxZoom:16});
+  if (bounds.isValid()) routeMap.fitBounds(bounds, { padding: [18, 18], maxZoom: 16 });
 
   const usedLabels = new Map();
   for (const feature of features) {
@@ -1056,7 +1058,7 @@ function renderBikeFinalRouteInChat(messageEl, vis) {
   } else {
     wrapper.querySelector('.bike-route-legend').innerHTML =
       '<div class="bike-route-legend-title">Final route</div>' +
-      [...usedLabels.entries()].map(([label,color]) => `<span><i style="background:${escapeHtml(color)}"></i>${escapeHtml(label)}</span>`).join('');
+      [...usedLabels.entries()].map(([label, color]) => `<span><i style="background:${escapeHtml(color)}"></i>${escapeHtml(label)}</span>`).join('');
   }
   setTimeout(() => routeMap.invalidateSize(), 100);
 }
@@ -1216,8 +1218,8 @@ function renderChartArtifactInChat(messageEl, chart) {
 
   const legend = series.length > 1
     ? `<div class="chat-chart-legend">${series.map((s, si) =>
-        `<span><i style="background:${s.color || ARTIFACT_CHART_COLORS[si % ARTIFACT_CHART_COLORS.length]}"></i>${escapeHtml(s.name || `Series ${si + 1}`)}</span>`
-      ).join('')}</div>`
+      `<span><i style="background:${s.color || ARTIFACT_CHART_COLORS[si % ARTIFACT_CHART_COLORS.length]}"></i>${escapeHtml(s.name || `Series ${si + 1}`)}</span>`
+    ).join('')}</div>`
     : '';
 
   const wrap = document.createElement('div');
@@ -1524,7 +1526,7 @@ function clearBikeRoute() {
 
 function escapeHtml(value) {
   return String(value ?? '').replace(/[&<>"']/g, c => ({
-    '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
   }[c]));
 }
 
@@ -1566,12 +1568,12 @@ async function findBikeRoute() {
   try {
     const resp = await fetch('/api/bike/route', {
       method: 'POST',
-      headers: await ownerHeaders({'Content-Type': 'application/json'}),
-      body: JSON.stringify({start, end, city: 'Pittsburgh, PA'})
+      headers: await ownerHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ start, end, city: 'Pittsburgh, PA' })
     });
     const raw = await resp.text();
     let data = null;
-    try { data = raw ? JSON.parse(raw) : {}; } catch (_) {}
+    try { data = raw ? JSON.parse(raw) : {}; } catch (_) { }
     if (!resp.ok) throw new Error(data?.detail || raw || `HTTP ${resp.status}`);
     const coords = data.route.shape || [];
     if (coords.length < 2) throw new Error('No route geometry was returned.');
